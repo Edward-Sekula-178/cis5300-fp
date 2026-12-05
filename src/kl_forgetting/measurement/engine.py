@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -125,6 +126,9 @@ def _write_per_prompt_shard(frames: list[pd.DataFrame], shard_dir: str | Path, c
 
 
 def _create_vllm_engine(model_path: str, tensor_parallel_size: int = 1) -> Any | None:
+    os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    if tensor_parallel_size == 1:
+        os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
     try:
         from vllm import LLM
 

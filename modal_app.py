@@ -48,6 +48,8 @@ COMMON_ENV = {
     "HF_HOME": HF_CACHE_MOUNT,
     "HF_HUB_ENABLE_HF_TRANSFER": "1",
     "HF_ALLOW_CODE_EVAL": "1",
+    "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+    "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
     "TOKENIZERS_PARALLELISM": "false",
     "PYTHONPATH": "/app/src",
     "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
