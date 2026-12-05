@@ -25,7 +25,6 @@ from kl_forgetting.config import MODELS, RunSpec, SizeCode
 from kl_forgetting.envs.t2_math import grade_math_response
 from kl_forgetting.measurement.fisher import (
     estimate_true_diagonal_fisher_torch,
-    fisher_weighted_distance,
     gradient_alignment_cosine,
 )
 from kl_forgetting.measurement.forgetting import (
@@ -53,7 +52,7 @@ from kl_forgetting.measurement.runner import (
     make_metric_row,
     write_metric_shard,
 )
-from kl_forgetting.measurement.weights import reconstruct_lora_delta, summarize_weight_deltas
+from kl_forgetting.measurement.weights import compute_matrix_delta_metrics, reconstruct_lora_delta
 from kl_forgetting.utils.chat_template import format_chat_messages, make_prompt_messages
 
 
@@ -380,8 +379,10 @@ def _mean_nll_gradient_torch(
     import torch.nn.functional as F
 
     model.eval()
+    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    accum_device = "cpu" if total_params > 5_000_000_000 else device
     accum = {
-        name: torch.zeros_like(p, dtype=torch.float32, device=device)
+        name: torch.zeros(p.shape, dtype=torch.float32, device=accum_device)
         for name, p in model.named_parameters()
         if p.requires_grad
     }
@@ -397,7 +398,11 @@ def _mean_nll_gradient_torch(
         loss.backward()
         for name, p in model.named_parameters():
             if p.requires_grad and p.grad is not None:
-                accum[name] += p.grad.detach().float()
+                g = p.grad.detach().float()
+                if accum_device == "cpu":
+                    accum[name].add_(g.cpu())
+                else:
+                    accum[name].add_(g)
     n = float(max(len(sequences), 1))
     return {name: (g / n).cpu().numpy() for name, g in accum.items()}
 
@@ -952,42 +957,63 @@ def measure_checkpoint(
                 ppl_docs = _load_json(fdir / "eval_perplexity_docs.json")
                 ppl_metrics = compute_generic_perplexity_torch(model_pi, tok, ppl_docs, device=score_dev)
 
-            # Extract CPU weights before releasing GPU models
-            base_w = (
-                {n: p.detach().float().cpu().numpy() for n, p in model_pi0.named_parameters()}
-                if (plan.run_weight_deltas or plan.run_fisher_distance)
-                else {}
-            )
-            ckpt_w = (
-                {n: p.detach().float().cpu().numpy() for n, p in model_pi.named_parameters()}
-                if (plan.run_weight_deltas or plan.run_fisher_distance)
-                else {}
-            )
+            # Compute weight-space deltas & Fisher distance streaming parameter-by-parameter
+            # to avoid materializing two full fp32 parameter dicts (65+ GiB on 8B) in CPU RAM.
+            if plan.run_weight_deltas or plan.run_fisher_distance:
+                pi0_params = dict(model_pi0.named_parameters())
+                pi_params = dict(model_pi.named_parameters())
+                if plan.run_weight_deltas:
+                    per_matrix = []
+                    sq_dw_total = 0.0
+                    sq_w0_total = 0.0
+                    for pname, p0 in pi0_params.items():
+                        if pname not in pi_params or p0.ndim != 2:
+                            continue
+                        w0_arr = p0.detach().float().cpu().numpy()
+                        w_arr = pi_params[pname].detach().float().cpu().numpy()
+                        m = compute_matrix_delta_metrics(pname, w0_arr, w_arr, top_k=16)
+                        per_matrix.append(m)
+                        sq_dw_total += m.frobenius**2
+                        sq_w0_total += float(np.sum(w0_arr.astype(np.float64) ** 2))
+                    global_frob = float(np.sqrt(sq_dw_total))
+                    global_rel_frob = global_frob / float(np.sqrt(sq_w0_total)) if sq_w0_total > 0 else 0.0
+                    w_agg = {
+                        "weight_frobenius_global": global_frob,
+                        "weight_rel_frobenius_global": global_rel_frob,
+                        "weight_rel_frobenius_mean": float(np.mean([m.rel_frobenius for m in per_matrix])) if per_matrix else 0.0,
+                        "weight_spectral_mean": float(np.mean([m.spectral for m in per_matrix])) if per_matrix else 0.0,
+                        "weight_stable_rank_mean": float(np.mean([m.stable_rank for m in per_matrix])) if per_matrix else 0.0,
+                        "weight_principal_angle_mean_rad": (
+                            float(np.mean([m.principal_angle_mean_rad for m in per_matrix])) if per_matrix else 0.0
+                        ),
+                    }
+                    for k, v in w_agg.items():
+                        metric_rows.append(make_metric_row(run, step, "weights", k, v))
+
+                if plan.run_fisher_distance:
+                    for probe_code in ("P2", "P3"):
+                        fpath = s0_dir / f"fisher_{probe_code}.npz"
+                        if fpath.exists():
+                            fdist = 0.0
+                            with np.load(fpath) as f_npz:
+                                for pname in f_npz.files:
+                                    if pname not in pi0_params or pname not in pi_params:
+                                        continue
+                                    delta = (
+                                        pi_params[pname].detach().float() - pi0_params[pname].detach().float()
+                                    ).cpu().numpy().astype(np.float64)
+                                    f_arr = np.asarray(f_npz[pname], dtype=np.float64)
+                                    fdist += 0.5 * float(np.sum(f_arr * (delta**2)))
+                            metric_rows.append(make_metric_row(run, step, probe_code, "fisher_distance", fdist))
         finally:
             _free_gpu(model_pi, model_pi0)
 
-        # Weight-space deltas & Fisher distance on CPU
-        if plan.run_weight_deltas and base_w:
-            _, w_agg = summarize_weight_deltas(base_w, ckpt_w, top_k=16)
-            for k, v in w_agg.items():
-                metric_rows.append(make_metric_row(run, step, "weights", k, v))
-        if plan.run_fisher_distance and base_w:
-            for probe_code in ("P2", "P3"):
-                fpath = s0_dir / f"fisher_{probe_code}.npz"
-                if fpath.exists():
-                    f_diag = dict(np.load(fpath))
-                    fdist, _ = fisher_weighted_distance(base_w, ckpt_w, f_diag)
-                    metric_rows.append(make_metric_row(run, step, probe_code, "fisher_distance", fdist))
-        del base_w, ckpt_w
-        gc.collect()
-
-        # Step-0 gradient alignment
+        # Step-0 gradient alignment (stream .npz keys without loading full dicts into RAM)
         if plan.run_grad_alignment and (s0_dir / "grad_P3.npz").exists():
-            grad_p3 = dict(np.load(s0_dir / "grad_P3.npz"))
             g_task_path = s0_dir / f"grad_{run.task}.npz"
             if g_task_path.exists():
-                grad_task = dict(np.load(g_task_path))
-                g_cos, _ = gradient_alignment_cosine(grad_task, grad_p3)
+                with np.load(s0_dir / "grad_P3.npz") as grad_p3, np.load(g_task_path) as grad_task:
+                    g_cos, _ = gradient_alignment_cosine(grad_task, grad_p3)
                 metric_rows.append(make_metric_row(run, step, "P3", "grad_alignment_global", g_cos))
 
         # ------------------------------------------------------------------

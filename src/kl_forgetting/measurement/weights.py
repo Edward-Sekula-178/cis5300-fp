@@ -57,11 +57,18 @@ def compute_matrix_delta_metrics(
             principal_angle_max_rad=0.0,
         )
 
-    u_dw, s_dw, _ = np.linalg.svd(dw, full_matrices=False)
+    if max(w0_f.shape) > 16384:
+        from sklearn.utils.extmath import randomized_svd
+
+        n_comp = min(top_k, min(w0_f.shape))
+        u_dw, s_dw, _ = randomized_svd(dw, n_components=n_comp, n_iter=5, random_state=0)
+        u_w0, _, _ = randomized_svd(w0_f, n_components=n_comp, n_iter=5, random_state=0)
+    else:
+        u_dw, s_dw, _ = np.linalg.svd(dw, full_matrices=False)
+        u_w0, _, _ = np.linalg.svd(w0_f, full_matrices=False)
     spectral = float(s_dw[0])
     stable_rank = float((frob**2) / (spectral**2)) if spectral > 0.0 else 0.0
 
-    u_w0, _, _ = np.linalg.svd(w0_f, full_matrices=False)
     k = min(top_k, u_dw.shape[1], u_w0.shape[1])
     cross = u_dw[:, :k].T @ u_w0[:, :k]
     cos_angles = np.linalg.svd(cross, compute_uv=False)

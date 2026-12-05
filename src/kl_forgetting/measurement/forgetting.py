@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +78,48 @@ def compute_forgetting_metrics(
     return out
 
 
+def patch_transformers_for_lm_eval() -> None:
+    """Patch transformers v5+ compatibility for lm-eval==0.4.7 and Qwen3 no-thinking mode."""
+    import transformers
+    from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+
+    if not hasattr(transformers, "AutoModelForVision2Seq"):
+        fallback = getattr(transformers, "AutoModelForImageTextToText", object)
+        transformers.AutoModelForVision2Seq = fallback  # type: ignore[attr-defined]
+
+    orig_apply = PreTrainedTokenizerBase.apply_chat_template
+    if not getattr(orig_apply, "_kl_forgetting_patched", False):
+        sig = inspect.signature(orig_apply)
+        accepts_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        has_enable_thinking = "enable_thinking" in sig.parameters or accepts_kwargs
+
+        def _wrapped_apply_chat_template(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if has_enable_thinking and "enable_thinking" not in kwargs:
+                tpl = getattr(self, "chat_template", None)
+                if isinstance(tpl, str) and "enable_thinking" in tpl:
+                    kwargs["enable_thinking"] = False
+            return orig_apply(self, *args, **kwargs)
+
+        _wrapped_apply_chat_template._kl_forgetting_patched = True  # type: ignore[attr-defined]
+        PreTrainedTokenizerBase.apply_chat_template = _wrapped_apply_chat_template  # type: ignore[method-assign]
+
+
+def _lm_eval_task_specs(tier: TierCode) -> list[tuple[str, int, int | None, bool, list[str]]]:
+    specs: list[tuple[str, int, int | None, bool, list[str]]] = [
+        ("mmlu", 0, 2000, False, []),
+        ("mmlu", 5, 2000, False, []),
+        ("arc_challenge", 0, None, False, []),
+        ("hellaswag", 0, 2000, False, []),
+        ("ifeval", 0, None, True, []),
+        ("humaneval", 0, None, True, ["--confirm_run_unsafe_code"]),
+    ]
+    if tier != "C":
+        specs.append(("gsm8k", 0, None, True, []))
+    return specs
+
+
 def build_lm_eval_commands(
     checkpoint_path: str,
     output_dir: str | Path,
@@ -84,6 +128,7 @@ def build_lm_eval_commands(
     tensor_parallel_size: int = 1,
     batch_size: str = "auto",
     seed: int = 42,
+    python_exe: str = "python3",
 ) -> list[str]:
     """Generate exact lm-evaluation-harness commands with fixed chat template & thinking disabled."""
     out = Path(output_dir)
@@ -96,7 +141,9 @@ def build_lm_eval_commands(
     else:
         model_args = f"pretrained={checkpoint_path},dtype=bfloat16"
     common = [
-        "lm_eval",
+        python_exe,
+        "-m",
+        "kl_forgetting.measurement.forgetting",
         "--model",
         model_backend,
         "--model_args",
@@ -110,20 +157,8 @@ def build_lm_eval_commands(
         "--log_samples",
     ]
 
-    # (task_name, n_shot, limit, is_generative, extra_flags)
-    task_specs: list[tuple[str, int, int | None, bool, list[str]]] = [
-        ("mmlu", 0, 2000, False, []),
-        ("mmlu", 5, 2000, False, []),
-        ("arc_challenge", 0, None, False, []),
-        ("hellaswag", 0, 2000, False, []),
-        ("ifeval", 0, None, True, []),
-        ("humaneval", 0, None, True, ["--confirm_run_unsafe_code"]),
-    ]
-    if tier != "C":
-        task_specs.append(("gsm8k", 0, None, True, []))
-
     commands: list[str] = []
-    for task_name, n_shot, limit, is_gen, extra in task_specs:
+    for task_name, n_shot, limit, is_gen, extra in _lm_eval_task_specs(tier):
         tag = f"{task_name}_{n_shot}shot" if task_name == "mmlu" else task_name
         cmd = list(common) + [
             "--tasks",
@@ -152,16 +187,22 @@ def run_lm_eval_suite(
     """Execute lm-eval suite via vLLM, automatically falling back to HF backend on vLLM errors."""
     import subprocess
 
+    out = Path(output_dir)
+    task_specs = _lm_eval_task_specs(tier)
     vllm_cmds = build_lm_eval_commands(
         checkpoint_path, output_dir, tier=tier, model_backend="vllm",
-        tensor_parallel_size=tensor_parallel_size, seed=seed,
+        tensor_parallel_size=tensor_parallel_size, seed=seed, python_exe=sys.executable,
     )
     hf_cmds = build_lm_eval_commands(
         checkpoint_path, output_dir, tier=tier, model_backend="hf",
-        tensor_parallel_size=1, batch_size="auto", seed=seed,
+        tensor_parallel_size=1, batch_size="auto", seed=seed, python_exe=sys.executable,
     )
     use_hf = False
-    for v_cmd, h_cmd in zip(vllm_cmds, hf_cmds):
+    for (task_name, n_shot, _, _, _), v_cmd, h_cmd in zip(task_specs, vllm_cmds, hf_cmds):
+        tag = f"{task_name}_{n_shot}shot" if task_name == "mmlu" else task_name
+        tag_dir = out / tag
+        if tag_dir.exists() and list(tag_dir.rglob("results*.json")):
+            continue
         if not use_hf:
             proc = subprocess.run(v_cmd, shell=True, check=False)
             if proc.returncode == 0:
@@ -282,3 +323,15 @@ def collect_lm_eval_scores(eval_dir: str | Path, tier: TierCode) -> dict[str, fl
         except KeyError:
             continue
     return scores
+
+
+def run_patched_lm_eval_cli() -> None:
+    """Invoke lm-evaluation-harness CLI with transformers v5+ & Qwen3 compatibility shims."""
+    patch_transformers_for_lm_eval()
+    from lm_eval.__main__ import cli_evaluate
+
+    cli_evaluate()
+
+
+if __name__ == "__main__":
+    run_patched_lm_eval_cli()
