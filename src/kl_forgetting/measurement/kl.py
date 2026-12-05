@@ -182,41 +182,53 @@ def measure_noise_floor_torch(
     device: str = "cuda",
 ) -> float:
     """Measure numerical KL noise floor of pi0 against itself across batch sizes & attention kernels."""
+    import gc
+
     import torch
     from transformers import AutoModelForCausalLM
 
+    flat_seqs = [seq for batch in input_ids_batches for seq in batch]
+    if not flat_seqs:
+        return 0.0
+
+    # Run eager pass and free VRAM completely before loading sdpa pass (halves peak GPU memory)
+    logits_a = []
     model_eager = AutoModelForCausalLM.from_pretrained(
         model_hf_id, torch_dtype=torch.bfloat16, attn_implementation="eager"
     ).to(device).eval()
+    try:
+        with torch.no_grad():
+            for i in range(0, len(flat_seqs), batch_size_a):
+                inp = torch.stack(flat_seqs[i : i + batch_size_a]).to(device)
+                out = model_eager(input_ids=inp).logits.float().cpu()
+                logits_a.extend(list(out))
+    finally:
+        del model_eager
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    logits_b = []
     model_sdpa = AutoModelForCausalLM.from_pretrained(
         model_hf_id, torch_dtype=torch.bfloat16, attn_implementation="sdpa"
     ).to(device).eval()
+    try:
+        with torch.no_grad():
+            for i in range(0, len(flat_seqs), batch_size_b):
+                inp = torch.stack(flat_seqs[i : i + batch_size_b]).to(device)
+                out = model_sdpa(input_ids=inp).logits.float().cpu()
+                logits_b.extend(list(out))
+    finally:
+        del model_sdpa
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     kls: list[float] = []
-    with torch.no_grad():
-        flat_seqs = [seq for batch in input_ids_batches for seq in batch]
-        # Pass A: eager + batch_size_a
-        logits_a = []
-        for i in range(0, len(flat_seqs), batch_size_a):
-            inp = torch.stack(flat_seqs[i : i + batch_size_a]).to(device)
-            out = model_eager(input_ids=inp).logits.float().cpu()
-            logits_a.extend(list(out))
-        # Pass B: sdpa + batch_size_b
-        logits_b = []
-        for i in range(0, len(flat_seqs), batch_size_b):
-            inp = torch.stack(flat_seqs[i : i + batch_size_b]).to(device)
-            out = model_sdpa(input_ids=inp).logits.float().cpu()
-            logits_b.extend(list(out))
+    for la, lb in zip(logits_a, logits_b):
+        kl_t, _, _ = full_vocab_kl_and_entropy_torch(la, lb)
+        kls.append(float(kl_t.mean().item()))
 
-        for la, lb in zip(logits_a, logits_b):
-            kl_t, _, _ = full_vocab_kl_and_entropy_torch(la, lb)
-            kls.append(float(kl_t.mean().item()))
-
-    del model_eager, model_sdpa, logits_a, logits_b
-    import gc
-
+    del logits_a, logits_b
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
     return float(np.mean(kls)) if kls else 0.0

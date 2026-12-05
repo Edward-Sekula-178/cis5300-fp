@@ -92,6 +92,9 @@ def _destroy_vllm(llm: Any) -> None:
     except (RuntimeError, AttributeError, OSError):
         pass
     _free_gpu(llm)
+    import time
+
+    time.sleep(2.0)
 
 
 def _append_per_prompt_parquet(df: pd.DataFrame, path: str | Path) -> Path:
@@ -126,9 +129,8 @@ def _write_per_prompt_shard(frames: list[pd.DataFrame], shard_dir: str | Path, c
 
 
 def _create_vllm_engine(model_path: str, tensor_parallel_size: int = 1) -> Any | None:
-    os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    if tensor_parallel_size == 1:
-        os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+    os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
+    os.environ.pop("VLLM_ENABLE_V1_MULTIPROCESSING", None)
     try:
         from vllm import LLM
 
@@ -136,7 +138,7 @@ def _create_vllm_engine(model_path: str, tensor_parallel_size: int = 1) -> Any |
             model=model_path,
             dtype="bfloat16",
             tensor_parallel_size=tensor_parallel_size,
-            gpu_memory_utilization=0.80,
+            gpu_memory_utilization=0.75,
             enforce_eager=True,
             max_model_len=8192,
             trust_remote_code=True,
