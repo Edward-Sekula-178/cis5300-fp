@@ -12,8 +12,8 @@ from __future__ import annotations
 import gc
 import json
 import shutil
-import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +28,11 @@ from kl_forgetting.measurement.fisher import (
     gradient_alignment_cosine,
 )
 from kl_forgetting.measurement.forgetting import (
-    build_lm_eval_commands,
     collect_lm_eval_scores,
     compute_forgetting_metrics,
     compute_generic_perplexity_torch,
     extract_p3_answer,
+    run_lm_eval_suite,
 )
 from kl_forgetting.measurement.kl import (
     aggregate_per_prompt_kl,
@@ -132,10 +132,13 @@ def _create_vllm_engine(model_path: str, tensor_parallel_size: int = 1) -> Any |
             model=model_path,
             dtype="bfloat16",
             tensor_parallel_size=tensor_parallel_size,
-            gpu_memory_utilization=0.82,
+            gpu_memory_utilization=0.80,
+            enforce_eager=True,
+            max_model_len=4096,
             trust_remote_code=True,
         )
-    except ImportError:
+    except (ImportError, RuntimeError, ValueError) as exc:
+        print(f"[WARN] vLLM initialization failed ({exc}); falling back to batched PyTorch generation.")
         return None
 
 
@@ -459,6 +462,7 @@ def run_step0_baseline_for_size(
     evals_root: str | Path = "evals",
     datasets_dir: str | Path = "artifacts/datasets",
     device: str = "cuda",
+    on_phase_done: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Execute all Step-0 base-model measurements for `size` with clean GPU memory phasing."""
     import torch
@@ -469,7 +473,7 @@ def run_step0_baseline_for_size(
     out = Path(step0_root) / size
     out.mkdir(parents=True, exist_ok=True)
     n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 1
-    tp = min(n_gpus, 1 if spec.params_b <= 4.0 else (2 if spec.params_b <= 8.0 else 4))
+    tp = min(n_gpus, 1 if spec.params_b <= 8.0 else 2)
     tok = AutoTokenizer.from_pretrained(spec.hf_id)
 
     # ------------------------------------------------------------------
@@ -533,6 +537,8 @@ def run_step0_baseline_for_size(
                 p2_fisher_samples_path.write_text(json.dumps(p2_conts), encoding="utf-8")
         finally:
             _destroy_vllm(llm)
+        if on_phase_done is not None:
+            on_phase_done("phase_a_vllm_samples")
 
     # ------------------------------------------------------------------
     # PHASE B: Noise floors across P1..P4 (clean GPU VRAM, loads eager+sdpa)
@@ -565,6 +571,8 @@ def run_step0_baseline_for_size(
                         )
         nf_path.write_text(json.dumps(noise_floors, indent=2) + "\n", encoding="utf-8")
         _free_gpu()
+        if on_phase_done is not None:
+            on_phase_done("phase_b_noise_floors")
 
     # ------------------------------------------------------------------
     # PHASE C: PyTorch pi0 forward/backward passes (CKA cache, True Fisher
@@ -657,6 +665,8 @@ def run_step0_baseline_for_size(
                 (out / "base_ppl.json").write_text(json.dumps(base_ppl, indent=2) + "\n", encoding="utf-8")
         finally:
             _free_gpu(model_pi0)
+        if on_phase_done is not None:
+            on_phase_done("phase_c_torch_fisher_cka_ppl")
 
     # ------------------------------------------------------------------
     # PHASE D: Base lm-eval scores (clean GPU VRAM; run twice on S1 for pilot gate)
@@ -666,21 +676,22 @@ def run_step0_baseline_for_size(
         base_scores = _load_json(base_scores_path)
     else:
         eval_dir = Path(evals_root) / f"step0_{size}"
-        cmds = build_lm_eval_commands(spec.hf_id, eval_dir, tier="A", tensor_parallel_size=tp, seed=42)
-        for cmd in cmds:
-            subprocess.run(cmd, shell=True, check=True)
+        run_lm_eval_suite(spec.hf_id, eval_dir, tier="A", tensor_parallel_size=tp, seed=42)
         base_scores = collect_lm_eval_scores(eval_dir, tier="A")
         base_scores.update(base_ppl)
         base_scores_path.write_text(json.dumps(base_scores, indent=2) + "\n", encoding="utf-8")
+        if on_phase_done is not None:
+            on_phase_done("phase_d_base_lm_eval")
 
     if size == "S1" and not (out / "base_scores_rerun_b.json").exists():
         rerun_dir = Path(evals_root) / "step0_S1_rerun_b"
-        for cmd in build_lm_eval_commands(spec.hf_id, rerun_dir, tier="A", tensor_parallel_size=tp, seed=43):
-            subprocess.run(cmd, shell=True, check=True)
+        run_lm_eval_suite(spec.hf_id, rerun_dir, tier="A", tensor_parallel_size=tp, seed=43)
         rerun_scores = collect_lm_eval_scores(rerun_dir, tier="A")
         (out / "base_scores_rerun_b.json").write_text(
             json.dumps(rerun_scores, indent=2) + "\n", encoding="utf-8"
         )
+        if on_phase_done is not None:
+            on_phase_done("phase_d_s1_repro_rerun")
 
     return {"size": size, "noise_floors": noise_floors, "base_scores": base_scores}
 
@@ -716,7 +727,7 @@ def measure_checkpoint(
     fdir = Path(frozen_dir)
     s0_dir = Path(step0_root) / run.size
     n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 1
-    tp = min(n_gpus, 1 if run.model.params_b <= 4.0 else (2 if run.model.params_b <= 8.0 else 4))
+    tp = min(n_gpus, 1 if run.model.params_b <= 8.0 else 2)
     noise_floors: dict[str, float] = (
         _load_json(s0_dir / "noise_floors.json") if (s0_dir / "noise_floors.json").exists() else {}
     )
@@ -963,8 +974,7 @@ def measure_checkpoint(
                 ckpt_scores = dict(base_scores)
             else:
                 eval_dir = Path(evals_root) / plan.checkpoint_id
-                for cmd in build_lm_eval_commands(merged_path, eval_dir, tier=run.tier, tensor_parallel_size=tp):
-                    subprocess.run(cmd, shell=True, check=True)
+                run_lm_eval_suite(merged_path, eval_dir, tier=run.tier, tensor_parallel_size=tp)
                 ckpt_scores = collect_lm_eval_scores(eval_dir, tier=run.tier)
                 ckpt_scores.update(ppl_metrics)
 

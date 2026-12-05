@@ -87,4 +87,5 @@ def test_modal_app_lpt_ordering_and_gpu_routing() -> None:
     assert modal_app._select_train_fn("S3") is modal_app.train_run_2gpu
     assert modal_app._select_train_fn("S4") is modal_app.train_run_4gpu
     assert modal_app._select_train_fn("S5") is modal_app.train_run_8gpu
-    assert modal_app._select_measure_fn("S4") is modal_app.measure_ckpt_2gpu
+    assert modal_app._select_measure_fn("S4") is modal_app.measure_ckpt_1gpu
+    assert modal_app._select_measure_fn("S5") is modal_app.measure_ckpt_2gpu

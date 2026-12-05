@@ -87,10 +87,14 @@ def build_lm_eval_commands(
 ) -> list[str]:
     """Generate exact lm-evaluation-harness commands with fixed chat template & thinking disabled."""
     out = Path(output_dir)
-    model_args = (
-        f"pretrained={checkpoint_path},dtype=bfloat16,"
-        f"tensor_parallel_size={tensor_parallel_size},gpu_memory_utilization=0.80"
-    )
+    if model_backend == "vllm":
+        model_args = (
+            f"pretrained={checkpoint_path},dtype=bfloat16,"
+            f"tensor_parallel_size={tensor_parallel_size},gpu_memory_utilization=0.80,"
+            "enforce_eager=True,max_model_len=4096"
+        )
+    else:
+        model_args = f"pretrained={checkpoint_path},dtype=bfloat16"
     common = [
         "lm_eval",
         "--model",
@@ -136,6 +140,35 @@ def build_lm_eval_commands(
         cmd.extend(extra)
         commands.append(shlex.join(cmd))
     return commands
+
+
+def run_lm_eval_suite(
+    checkpoint_path: str,
+    output_dir: str | Path,
+    tier: TierCode,
+    tensor_parallel_size: int = 1,
+    seed: int = 42,
+) -> None:
+    """Execute lm-eval suite via vLLM, automatically falling back to HF backend on vLLM errors."""
+    import subprocess
+
+    vllm_cmds = build_lm_eval_commands(
+        checkpoint_path, output_dir, tier=tier, model_backend="vllm",
+        tensor_parallel_size=tensor_parallel_size, seed=seed,
+    )
+    hf_cmds = build_lm_eval_commands(
+        checkpoint_path, output_dir, tier=tier, model_backend="hf",
+        tensor_parallel_size=1, batch_size="auto", seed=seed,
+    )
+    use_hf = False
+    for v_cmd, h_cmd in zip(vllm_cmds, hf_cmds):
+        if not use_hf:
+            proc = subprocess.run(v_cmd, shell=True, check=False)
+            if proc.returncode == 0:
+                continue
+            print(f"[WARN] lm_eval vllm backend failed (rc={proc.returncode}); falling back to hf backend.")
+            use_hf = True
+        subprocess.run(h_cmd, shell=True, check=True)
 
 
 _MC_LETTER_RE = re.compile(r"\b([A-E])\b")

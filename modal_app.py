@@ -47,6 +47,7 @@ hf_cache_vol = modal.Volume.from_name("cis5300-hf-cache", create_if_missing=True
 COMMON_ENV = {
     "HF_HOME": HF_CACHE_MOUNT,
     "HF_HUB_ENABLE_HF_TRANSFER": "1",
+    "HF_ALLOW_CODE_EVAL": "1",
     "TOKENIZERS_PARALLELISM": "false",
     "PYTHONPATH": "/app/src",
     "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
@@ -155,8 +156,8 @@ def _select_measure_fn(size: str) -> modal.Function:
         "S1": measure_ckpt_1gpu,
         "S2": measure_ckpt_1gpu,
         "S3": measure_ckpt_1gpu,
-        "S4": measure_ckpt_2gpu,
-        "S5": measure_ckpt_4gpu,
+        "S4": measure_ckpt_1gpu,
+        "S5": measure_ckpt_2gpu,
     }[size]
 
 
@@ -165,8 +166,8 @@ def _select_step0_fn(size: str) -> modal.Function:
         "S1": step0_baseline_1gpu,
         "S2": step0_baseline_1gpu,
         "S3": step0_baseline_1gpu,
-        "S4": step0_baseline_2gpu,
-        "S5": step0_baseline_4gpu,
+        "S4": step0_baseline_1gpu,
+        "S5": step0_baseline_2gpu,
     }[size]
 
 
@@ -236,6 +237,12 @@ def _exec_step0_impl(size: str) -> dict[str, Any]:
 
     study_vol.reload()
     paths = _study_paths()
+
+    def _commit_phase(phase: str) -> None:
+        study_vol.commit()
+        hf_cache_vol.commit()
+        print(f"[step0:{size}] Committed volume after {phase}")
+
     res = run_step0_baseline_for_size(
         size=size,  # type: ignore[arg-type]
         frozen_dir=paths["frozen"],
@@ -243,6 +250,7 @@ def _exec_step0_impl(size: str) -> dict[str, Any]:
         evals_root=paths["evals"],
         datasets_dir=paths["datasets"],
         device="cuda",
+        on_phase_done=_commit_phase,
     )
     study_vol.commit()
     hf_cache_vol.commit()
