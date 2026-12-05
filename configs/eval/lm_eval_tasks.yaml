@@ -1,0 +1,59 @@
+# Pinned lm-evaluation-harness configuration.
+# All tasks use the frozen Qwen3 chat template with enable_thinking=False.
+
+lm_eval_version: "0.4.7"
+apply_chat_template: true
+chat_template_kwargs:
+  enable_thinking: false
+
+tasks:
+  mmlu_0shot:
+    task: mmlu
+    num_fewshot: 0
+    limit: 2000
+    stratified_by_subject: true
+    metric: acc,none
+  mmlu_5shot:
+    task: mmlu
+    num_fewshot: 5
+    limit: 2000
+    stratified_by_subject: true
+    metric: acc,none
+  arc_challenge:
+    task: arc_challenge
+    num_fewshot: 0
+    limit: null
+    metric: acc_norm,none
+  hellaswag:
+    task: hellaswag
+    num_fewshot: 0
+    limit: 2000
+    metric: acc_norm,none
+  gsm8k:
+    task: gsm8k
+    num_fewshot: 0
+    limit: null
+    gen_kwargs:
+      do_sample: false
+      temperature: 0.0
+    metric: exact_match,strict-match
+    exclude_tiers: [C]
+  ifeval:
+    task: ifeval
+    num_fewshot: 0
+    limit: null
+    metric: prompt_level_strict_acc,none
+  humaneval:
+    task: humaneval
+    num_fewshot: 0
+    limit: null
+    confirm_run_unsafe_code: true
+    gen_kwargs:
+      do_sample: false
+      temperature: 0.0
+    metric: pass@1,create_test
+
+generic_perplexity:
+  num_tokens: 1000000
+  dataset: HuggingFaceFW/fineweb
+  disjoint_from: P2

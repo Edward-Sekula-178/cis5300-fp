@@ -1,0 +1,133 @@
+study_name: kl-forgetting
+wandb_project: kl-forgetting
+enable_thinking: false
+chat_template_policy: fixed_qwen3_no_thinking
+
+models:
+  S1:
+    hf_id: Qwen/Qwen3-0.6B
+    params_b: 0.6
+    role: Pilot and full grid
+    lr_scale: 1.0
+    cost_control_eval_subset: false
+  S2:
+    hf_id: Qwen/Qwen3-1.7B
+    params_b: 1.7
+    role: Full grid; LoRA and math ablations
+    lr_scale: 1.0
+    cost_control_eval_subset: false
+  S3:
+    hf_id: Qwen/Qwen3-4B
+    params_b: 4.0
+    role: Full grid; LoRA and math ablations
+    lr_scale: 1.0
+    cost_control_eval_subset: false
+  S4:
+    hf_id: Qwen/Qwen3-8B
+    params_b: 8.0
+    role: Full grid
+    lr_scale: 0.5
+    cost_control_eval_subset: true
+  S5:
+    hf_id: Qwen/Qwen3-14B
+    params_b: 14.0
+    role: Scale check only (reduced grid)
+    lr_scale: 0.5
+    cost_control_eval_subset: true
+
+learning_rates:
+  sft_rft:
+    low: 2.0e-6
+    mid: 1.0e-5
+    high: 5.0e-5
+  grpo:
+    low: 3.0e-7
+    mid: 1.0e-6
+    high: 3.0e-6
+  lora_multiplier: 10.0
+
+shared_optimizer:
+  name: adamw
+  betas: [0.9, 0.95]
+  eps: 1.0e-8
+  weight_decay: 0.0
+  warmup_steps: 20
+  lr_schedule: constant_with_warmup
+  grad_clip: 1.0
+  compute_dtype: bf16
+  master_weight_dtype: fp32
+  optimizer_state_dtype: fp32
+
+sft_rft:
+  global_batch_size: 64
+  max_seq_len: 2048
+  loss_on_response_only: true
+  steps: 1000
+  pilot_steps: 200
+  rft_samples_per_prompt: 16
+  rft_temperature: 1.0
+  rft_refresh_every_steps: 100
+  checkpoint_steps: [0, 20, 50, 100, 200, 400, 600, 800, 1000]
+  pilot_checkpoint_steps: [0, 20, 50, 100, 200]
+  s4_s5_heavy_eval_steps: [0, 100, 400, 1000]
+
+grpo:
+  prompts_per_step: 64
+  rollouts_per_prompt: 8
+  trajectories_per_step: 512
+  optimizer_steps_per_batch: 1
+  clip_ratio: 0.2
+  temperature: 1.0
+  top_p: 1.0
+  top_k: -1
+  max_new_tokens_t1: 512
+  max_new_tokens_t2: 1024
+  advantage_norm_by_std: false
+  loss_constant_norm: true
+  kl_beta_m3: 0.0
+  kl_beta_m4: 0.05
+  kl_penalty_estimator: k3
+  steps: 500
+  pilot_steps: 100
+  checkpoint_steps: [0, 10, 25, 50, 100, 200, 300, 400, 500]
+  pilot_checkpoint_steps: [0, 10, 25, 50, 100]
+  s4_s5_heavy_eval_steps: [0, 50, 200, 500]
+
+t1_curriculum:
+  games: [nim, tictactoe, connect4, backgammon]
+  weights: [0.15, 0.15, 0.20, 0.50]
+  frozen_base_opponent_prob: 0.20
+  held_out_size: 512
+  rewards:
+    win: 1.0
+    loss: 0.0
+    draw: 0.5
+    illegal_move: -0.5
+
+t2_math:
+  datasets: [gsm8k_train, math_levels_1_3]
+  held_out_size: 512
+
+probes:
+  P1_size: 512
+  P2_sequences: 512
+  P2_tokens_per_seq: 512
+  P3_per_benchmark: 64
+  P3_benchmarks: [mmlu, arc_challenge, hellaswag, gsm8k, ifeval, humaneval]
+  P4_size: 512
+  kl_samples_per_prompt: 4
+  answer_kl_samples_per_prompt: 16
+  answer_kl_smoothing: 0.5
+  bootstrap_resamples: 1000
+  noise_floor_multiplier: 3.0
+  fisher_samples: 1024
+  cka_layer_stride: 4
+  cka_p2_tokens: 2048
+
+budget_drop_order:
+  - tier: D
+  - tier: B
+  - tier: A
+    size: S4
+    lr: low
+  # Never drop A-rep

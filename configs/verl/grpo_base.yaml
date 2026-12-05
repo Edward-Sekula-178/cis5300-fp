@@ -1,0 +1,83 @@
+# Base verl GRPO configuration for M3 (beta=0) and M4 (beta=0.05, k3).
+# Matches the brief's exact GRPO settings:
+# - 64 prompts x 8 rollouts = 512 trajectories/step, 1 optimizer step per batch (on-policy)
+# - Clip ratio 0.2, temp 1.0, top_p 1.0, top_k -1
+# - Advantage = group mean subtracted, NO division by group std (norm_adv_by_std_in_grpo=false)
+# - Constant token loss normalization (Dr.GRPO style: sum over tokens / (max_new_tokens * group_size))
+# - AdamW betas=(0.9, 0.95), eps=1e-8, weight_decay=0.0, 20-step warmup then constant LR
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: false
+  use_kl_in_reward: false
+
+data:
+  train_batch_size: 64
+  max_prompt_length: 1024
+  max_response_length: 512
+  filter_overlong_prompts: true
+  truncation: error
+  apply_chat_template_kwargs:
+    enable_thinking: false
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3-0.6B
+    use_remove_padding: true
+    enable_gradient_checkpointing: true
+    lora_rank: 0
+    lora_alpha: 0
+    target_modules: all-linear
+  actor:
+    strategy: fsdp
+    ppo_mini_batch_size: 64
+    ppo_micro_batch_size_per_gpu: 4
+    ppo_epochs: 1
+    clip_ratio: 0.2
+    loss_agg_mode: seq-mean-token-sum-norm
+    use_kl_loss: false
+    kl_loss_coef: 0.0
+    kl_loss_type: low_var_kl
+    entropy_coeff: 0.0
+    grad_clip: 1.0
+    optim:
+      lr: 1.0e-6
+      betas: [0.9, 0.95]
+      eps: 1.0e-8
+      weight_decay: 0.0
+      lr_warmup_steps: 20
+      warmup_style: constant
+    fsdp_config:
+      param_offload: false
+      optimizer_offload: false
+      model_dtype: bf16
+  rollout:
+    name: vllm
+    n: 8
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    response_length: 512
+    dtype: bfloat16
+    enforce_eager: false
+    gpu_memory_utilization: 0.65
+  ref:
+    log_prob_micro_batch_size_per_gpu: 8
+    fsdp_config:
+      param_offload: true
+
+custom_reward_function:
+  path: src/kl_forgetting/training/reward_fn.py
+  name: compute_score
+
+trainer:
+  project_name: kl-forgetting
+  experiment_name: placeholder
+  default_local_dir: checkpoints/placeholder
+  total_training_steps: 500
+  logger: [console, wandb]
+  n_gpus_per_node: 8
+  nnodes: 1
+  val_before_train: false
+  save_freq: -1
+  test_freq: -1

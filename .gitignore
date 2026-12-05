@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Experiment artifacts & heavy outputs
+checkpoints/
+runs/
+evals/
+wandb/
+*.parquet
+!tests/fixtures/*.parquet
+artifacts/raw/
+analysis/figures/*.png
+analysis/figures/*.pdf
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
