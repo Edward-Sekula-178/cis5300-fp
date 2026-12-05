@@ -138,12 +138,19 @@ def _create_vllm_engine(model_path: str, tensor_parallel_size: int = 1) -> Any |
             tensor_parallel_size=tensor_parallel_size,
             gpu_memory_utilization=0.80,
             enforce_eager=True,
-            max_model_len=4096,
+            max_model_len=8192,
             trust_remote_code=True,
         )
     except (ImportError, RuntimeError, ValueError) as exc:
         print(f"[WARN] vLLM initialization failed ({exc}); falling back to batched PyTorch generation.")
         return None
+
+
+def _truncate_prompt_text(text: str, tokenizer: Any, max_tokens: int) -> str:
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    if len(ids) <= max_tokens:
+        return text
+    return tokenizer.decode(ids[:max_tokens], skip_special_tokens=False)
 
 
 def _sample_responses_batch(
@@ -156,13 +163,19 @@ def _sample_responses_batch(
     tensor_parallel_size: int = 1,
     llm: Any | None = None,
     tokenizer: Any | None = None,
+    max_model_len: int = 8192,
 ) -> list[list[str]]:
     """Sample `n_samples` responses per prompt at temperature=1.0, top_p=1.0, no truncation."""
     from transformers import AutoTokenizer
 
     tok = tokenizer if tokenizer is not None else AutoTokenizer.from_pretrained(model_path)
+    max_prompt_tokens = max(256, max_model_len - max_new_tokens - 64)
     formatted = [
-        format_chat_messages(make_prompt_messages(p), add_generation_prompt=True, tokenizer=tok)
+        _truncate_prompt_text(
+            format_chat_messages(make_prompt_messages(p), add_generation_prompt=True, tokenizer=tok),
+            tok,
+            max_prompt_tokens,
+        )
         for p in prompts
     ]
 
@@ -275,7 +288,7 @@ def _compute_full_vocab_kl_on_samples(
                 add_generation_prompt=True,
                 tokenizer=tokenizer,
             )
-            p_ids = tokenizer.encode(fprompt, add_special_tokens=False)
+            p_ids = tokenizer.encode(fprompt, add_special_tokens=False)[: 8192 - 512 - 64]
             p_len = len(p_ids)
             for s_idx, resp in enumerate(resps):
                 r_ids = tokenizer.encode(resp, add_special_tokens=False)
@@ -439,6 +452,7 @@ def _build_token_seqs_from_responses(
     responses_per_prompt: list[list[str]],
     tokenizer: Any,
     limit: int = 1024,
+    max_len: int = 1024,
 ) -> list[tuple[Any, Any]]:
     import torch
 
@@ -451,8 +465,13 @@ def _build_token_seqs_from_responses(
         for r in resps:
             r_ids = tokenizer.encode(r, add_special_tokens=False)
             if r_ids:
-                full = torch.tensor(p_ids + r_ids, dtype=torch.long)
-                mask = torch.tensor([0] * len(p_ids) + [1] * len(r_ids), dtype=torch.long)
+                max_p = max(64, max_len - min(len(r_ids), max_len // 2))
+                p_trim = p_ids[:max_p]
+                r_trim = r_ids[: max_len - len(p_trim)]
+                if not r_trim:
+                    continue
+                full = torch.tensor(p_trim + r_trim, dtype=torch.long)
+                mask = torch.tensor([0] * len(p_trim) + [1] * len(r_trim), dtype=torch.long)
                 seqs.append((full, mask))
             if len(seqs) >= limit:
                 return seqs

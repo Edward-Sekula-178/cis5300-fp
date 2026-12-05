@@ -91,7 +91,7 @@ def build_lm_eval_commands(
         model_args = (
             f"pretrained={checkpoint_path},dtype=bfloat16,"
             f"tensor_parallel_size={tensor_parallel_size},gpu_memory_utilization=0.80,"
-            "enforce_eager=True,max_model_len=4096"
+            "enforce_eager=True,max_model_len=8192"
         )
     else:
         model_args = f"pretrained={checkpoint_path},dtype=bfloat16"

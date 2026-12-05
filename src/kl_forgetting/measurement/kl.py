@@ -212,4 +212,11 @@ def measure_noise_floor_torch(
             kl_t, _, _ = full_vocab_kl_and_entropy_torch(la, lb)
             kls.append(float(kl_t.mean().item()))
 
+    del model_eager, model_sdpa, logits_a, logits_b
+    import gc
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     return float(np.mean(kls)) if kls else 0.0
