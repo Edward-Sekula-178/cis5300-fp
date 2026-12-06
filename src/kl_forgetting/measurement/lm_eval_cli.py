@@ -81,6 +81,50 @@ def _apply_shims() -> None:
     except ImportError:
         pass
 
+    # 4. Remap legacy un-namespaced HF dataset IDs (rejected by huggingface_hub >= 1.x)
+    #    and strip deprecated trust_remote_code kwarg under datasets >= 4.x.
+    try:
+        import datasets
+
+        _canon_map = {
+            "hellaswag": "Rowan/hellaswag",
+            "gsm8k": "openai/gsm8k",
+            "openai_humaneval": "openai/openai_humaneval",
+        }
+        orig_load_dataset = datasets.load_dataset
+        orig_load_builder = datasets.load_dataset_builder
+
+        def _remap_args(path: str, kwargs: dict):  # type: ignore[no-untyped-def]
+            mapped = _canon_map.get(path, path)
+            kw = dict(kwargs)
+            kw.pop("trust_remote_code", None)
+            return mapped, kw
+
+        def _patched_load_dataset(path: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            mapped, kw = _remap_args(path, kwargs)
+            return orig_load_dataset(mapped, *args, **kw)
+
+        def _patched_load_builder(path: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            mapped, kw = _remap_args(path, kwargs)
+            return orig_load_builder(mapped, *args, **kw)
+
+        datasets.load_dataset = _patched_load_dataset  # type: ignore[assignment]
+        datasets.load_dataset_builder = _patched_load_builder  # type: ignore[assignment]
+    except ImportError:
+        pass
+
+    # 5. Ensure nltk punkt/punkt_tab is available for IFEval sentence splitting
+    try:
+        import nltk
+
+        for pkg in ("punkt", "punkt_tab"):
+            try:
+                nltk.data.find(f"tokenizers/{pkg}")
+            except LookupError:
+                nltk.download(pkg, quiet=True)
+    except (ImportError, OSError) as exc:
+        print(f"[lm_eval_cli] nltk setup skipped: {exc}")
+
 
 def main() -> None:
     os.environ.setdefault("HF_ALLOW_CODE_EVAL", "1")
