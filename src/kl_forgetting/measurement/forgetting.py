@@ -158,9 +158,9 @@ def build_lm_eval_commands(
     else:
         model_args = f"pretrained={checkpoint_path},dtype=bfloat16"
     common = [
-        python_exe,
+        python_exe or sys.executable,
         "-m",
-        "kl_forgetting.measurement.forgetting",
+        "kl_forgetting.measurement.lm_eval_cli",
         "--model",
         model_backend,
         "--model_args",
@@ -202,32 +202,37 @@ def run_lm_eval_suite(
     seed: int = 42,
     lean_mode: bool = False,
 ) -> None:
-    """Execute lm-eval suite via vLLM, automatically falling back to HF backend on vLLM errors."""
+    """Execute lm-eval suite via vLLM, automatically falling back to HF backend on vLLM errors.
+
+    Resumable per benchmark: skips any task whose results*.json already exists in `output_dir`.
+    """
     import subprocess
 
     out = Path(output_dir)
     task_specs = _lm_eval_task_specs(tier, lean_mode=lean_mode)
     vllm_cmds = build_lm_eval_commands(
-        checkpoint_path, output_dir, tier=tier, model_backend="vllm",
+        checkpoint_path, out, tier=tier, model_backend="vllm",
         tensor_parallel_size=tensor_parallel_size, seed=seed, python_exe=sys.executable,
         lean_mode=lean_mode,
     )
     hf_cmds = build_lm_eval_commands(
-        checkpoint_path, output_dir, tier=tier, model_backend="hf",
+        checkpoint_path, out, tier=tier, model_backend="hf",
         tensor_parallel_size=1, batch_size="auto", seed=seed, python_exe=sys.executable,
         lean_mode=lean_mode,
     )
+
     use_hf = False
     for (task_name, n_shot, _, _, _), v_cmd, h_cmd in zip(task_specs, vllm_cmds, hf_cmds):
         tag = f"{task_name}_{n_shot}shot" if task_name == "mmlu" else task_name
         tag_dir = out / tag
         if tag_dir.exists() and list(tag_dir.rglob("results*.json")):
+            print(f"[lm_eval] Skipping already-completed task {tag}")
             continue
         if not use_hf:
             proc = subprocess.run(v_cmd, shell=True, check=False)
             if proc.returncode == 0:
                 continue
-            print(f"[WARN] lm_eval vllm backend failed (rc={proc.returncode}); falling back to hf backend.")
+            print(f"[WARN] lm_eval vllm backend failed on {tag} (rc={proc.returncode}); falling back to hf backend.")
             use_hf = True
         subprocess.run(h_cmd, shell=True, check=True)
 

@@ -118,7 +118,7 @@ def test_lm_eval_commands_and_p3_answer_extraction() -> None:
     assert all("--gen_kwargs" not in c for c in mmlu_cmds)
     gsm_cmds = [c for c in cmds_a if "--tasks gsm8k" in c]
     assert len(gsm_cmds) == 1 and "--gen_kwargs" in gsm_cmds[0]
-    assert all("kl_forgetting.measurement.forgetting" in c for c in cmds_a)
+    assert all("kl_forgetting.measurement.lm_eval_cli" in c for c in cmds_a)
 
     lean_cmds = build_lm_eval_commands("Qwen/Qwen3-0.6B", "evals/out", tier="A", lean_mode=True)
     assert len(lean_cmds) == 7
