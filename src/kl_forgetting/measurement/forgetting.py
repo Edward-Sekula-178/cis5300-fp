@@ -111,13 +111,13 @@ def _lm_eval_task_specs(
     lean_mode: bool = False,
 ) -> list[tuple[str, int, int | None, bool, list[str]]]:
     if lean_mode:
+        # 6 verified lm-eval==0.4.7 tasks (humaneval is not shipped in lm-eval==0.4.7)
         specs: list[tuple[str, int, int | None, bool, list[str]]] = [
             ("mmlu", 0, 300, False, []),
             ("mmlu", 5, 300, False, []),
             ("arc_challenge", 0, 300, False, []),
             ("hellaswag", 0, 300, False, []),
             ("ifeval", 0, 150, True, []),
-            ("humaneval", 0, None, True, []),
         ]
         if tier != "C":
             specs.append(("gsm8k", 0, 150, True, []))

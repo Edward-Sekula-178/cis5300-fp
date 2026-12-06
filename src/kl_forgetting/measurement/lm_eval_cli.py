@@ -78,6 +78,20 @@ def _apply_shims() -> None:
             )
 
         vllm_mod.get_tokenizer = _get_tokenizer  # type: ignore[attr-defined]
+
+        # Strip kwargs unsupported by vLLM >= 0.19 SamplingParams (e.g. ifeval's max_gen_toks)
+        import inspect
+
+        _orig_modify = vllm_mod.VLLM.modify_gen_kwargs
+        _sp_params = set(inspect.signature(SamplingParams.__init__).parameters) - {"self"}
+
+        def _patched_modify_gen_kwargs(kwargs: dict) -> dict:
+            out = _orig_modify(dict(kwargs))
+            out.pop("max_gen_toks", None)
+            # Keep 'until' (handled by lm_eval before SamplingParams), drop unknown keys
+            return {k: v for k, v in out.items() if k in _sp_params or k == "until"}
+
+        vllm_mod.VLLM.modify_gen_kwargs = staticmethod(_patched_modify_gen_kwargs)  # type: ignore[method-assign]
     except ImportError:
         pass
 

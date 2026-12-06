@@ -121,7 +121,7 @@ def test_lm_eval_commands_and_p3_answer_extraction() -> None:
     assert all("kl_forgetting.measurement.lm_eval_cli" in c for c in cmds_a)
 
     lean_cmds = build_lm_eval_commands("Qwen/Qwen3-0.6B", "evals/out", tier="A", lean_mode=True)
-    assert len(lean_cmds) == 7
+    assert len(lean_cmds) == 6
     assert any("--tasks mmlu" in c and "--limit 300" in c for c in lean_cmds)
     assert any("--tasks gsm8k" in c and "--limit 150" in c for c in lean_cmds)
 
