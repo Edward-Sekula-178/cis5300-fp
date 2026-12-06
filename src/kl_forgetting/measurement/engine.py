@@ -953,8 +953,8 @@ def measure_checkpoint(
                 p2_items = _load_json(fdir / "P2.json")
                 p2_tensors = [torch.tensor(it["token_ids"], dtype=torch.long) for it in p2_items[:32]]
                 hs_pi = extract_p2_hidden_states_torch(model_pi, p2_tensors, layer_stride=4, max_tokens=2048, device=score_dev)
-                hs_pi0_npz = np.load(s0_dir / "p2_hidden_states.npz")
-                hs_pi0 = {int(k.replace("layer_", "")): hs_pi0_npz[k] for k in hs_pi0_npz.files}
+                with np.load(s0_dir / "p2_hidden_states.npz") as hs_pi0_npz:
+                    hs_pi0 = {int(k.replace("layer_", "")): hs_pi0_npz[k] for k in hs_pi0_npz.files}
                 mean_cka, _ = cka_every_nth_layer(hs_pi0, hs_pi, stride=4)
                 metric_rows.append(make_metric_row(run, step, "P2", "cka_mean", mean_cka))
 
@@ -1049,21 +1049,21 @@ def measure_checkpoint(
 
         # Frozen linear probe retention at final checkpoint
         if plan.run_linear_probes and (s0_dir / "probe_features.npz").exists():
-            pdata = np.load(s0_dir / "probe_features.npz")
-            for task_tag in ("mmlu_subject", "sst2"):
-                for layer_tag in ("mid", "last"):
-                    key_xtr = f"{task_tag}_{layer_tag}_x_train_pi0"
-                    key_ytr = f"{task_tag}_y_train"
-                    key_xev = f"{task_tag}_{layer_tag}_x_eval_pi0"
-                    key_yev = f"{task_tag}_y_eval"
-                    key_xev_pi = f"{task_tag}_{layer_tag}_x_eval_pi"
-                    if all(k in pdata.files for k in (key_xtr, key_ytr, key_xev, key_yev, key_xev_pi)):
-                        pres = train_and_eval_linear_probe(
-                            pdata[key_xtr], pdata[key_ytr], pdata[key_xev], pdata[key_xev_pi], pdata[key_yev]
-                        )
-                        metric_rows.append(
-                            make_metric_row(run, step, "probes", f"{task_tag}_{layer_tag}_retention", pres["probe_retention_ratio"])
-                        )
+            with np.load(s0_dir / "probe_features.npz") as pdata:
+                for task_tag in ("mmlu_subject", "sst2"):
+                    for layer_tag in ("mid", "last"):
+                        key_xtr = f"{task_tag}_{layer_tag}_x_train_pi0"
+                        key_ytr = f"{task_tag}_y_train"
+                        key_xev = f"{task_tag}_{layer_tag}_x_eval_pi0"
+                        key_yev = f"{task_tag}_y_eval"
+                        key_xev_pi = f"{task_tag}_{layer_tag}_x_eval_pi"
+                        if all(k in pdata.files for k in (key_xtr, key_ytr, key_xev, key_yev, key_xev_pi)):
+                            pres = train_and_eval_linear_probe(
+                                pdata[key_xtr], pdata[key_ytr], pdata[key_xev], pdata[key_xev_pi], pdata[key_yev]
+                            )
+                            metric_rows.append(
+                                make_metric_row(run, step, "probes", f"{task_tag}_{layer_tag}_retention", pres["probe_retention_ratio"])
+                            )
                         metric_rows.append(
                             make_metric_row(run, step, "probes", f"{task_tag}_{layer_tag}_drop_abs", pres["probe_drop_abs"])
                         )
