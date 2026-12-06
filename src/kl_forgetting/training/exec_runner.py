@@ -382,7 +382,7 @@ def _run_sft_or_rft(
                 tok,
                 raw_prompts,
                 n_samples=rft_n_samples,
-                max_new_tokens=512 if run.task == "T1" else 1024,
+                max_new_tokens=(64 if run.task == "T1" else 384) if run.lean_mode else (512 if run.task == "T1" else 1024),
                 temperature=1.0,
                 batch_size=8 if run.model.params_b <= 4.0 else 4,
             )
@@ -547,9 +547,11 @@ def _run_grpo(
     if resume_step == 0 and on_checkpoint is not None:
         on_checkpoint(run.run_id, 0, ckpt_root / "step_0")
 
-    prompts_per_step = 32 if run.lean_mode else 64
+    prompts_per_step = 16 if run.lean_mode else 64
     group_size = 8
-    max_new_tokens = run.max_new_tokens  # 512 (T1), 1024 (T2)
+    max_new_tokens = (
+        (64 if run.task == "T1" else 384) if run.lean_mode else run.max_new_tokens
+    )
     loss_const_denom = float(max_new_tokens * group_size)
     mb = 8 if run.model.params_b <= 0.8 else (4 if run.model.params_b <= 4.0 else 2)
     ckpt_set = set(run.checkpoint_steps)

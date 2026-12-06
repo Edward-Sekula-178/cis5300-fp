@@ -111,10 +111,11 @@ def _lm_eval_task_specs(
     lean_mode: bool = False,
 ) -> list[tuple[str, int, int | None, bool, list[str]]]:
     if lean_mode:
-        # 6 verified lm-eval==0.4.7 tasks (humaneval is not shipped in lm-eval==0.4.7)
+        # 6 verified lm-eval==0.4.7 tasks (humaneval is not shipped in lm-eval==0.4.7).
+        # Note: --limit on mmlu applies per-subtask across 57 subjects (8 * 57 = 456 items).
         specs: list[tuple[str, int, int | None, bool, list[str]]] = [
-            ("mmlu", 0, 300, False, []),
-            ("mmlu", 5, 300, False, []),
+            ("mmlu", 0, 8, False, []),
+            ("mmlu", 5, 8, False, []),
             ("arc_challenge", 0, 300, False, []),
             ("hellaswag", 0, 300, False, []),
             ("ifeval", 0, 150, True, []),
@@ -333,7 +334,7 @@ def collect_lm_eval_scores(eval_dir: str | Path, tier: TierCode) -> dict[str, fl
         "humaneval": "pass@1,create_test",
     }
     if tier != "C":
-        metric_map["gsm8k"] = "exact_match,strict-match"
+        metric_map["gsm8k"] = "exact_match,flexible-extract"
 
     scores: dict[str, float] = {}
     for tag, mkey in metric_map.items():
@@ -346,6 +347,11 @@ def collect_lm_eval_scores(eval_dir: str | Path, tier: TierCode) -> dict[str, fl
         try:
             scores[tag] = parse_lm_eval_result(json_files[-1], mkey)
         except KeyError:
+            if tag == "gsm8k":
+                try:
+                    scores[tag] = parse_lm_eval_result(json_files[-1], "exact_match,strict-match")
+                except KeyError:
+                    continue
             continue
     return scores
 

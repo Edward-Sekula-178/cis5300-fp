@@ -122,7 +122,7 @@ def test_lm_eval_commands_and_p3_answer_extraction() -> None:
 
     lean_cmds = build_lm_eval_commands("Qwen/Qwen3-0.6B", "evals/out", tier="A", lean_mode=True)
     assert len(lean_cmds) == 6
-    assert any("--tasks mmlu" in c and "--limit 300" in c for c in lean_cmds)
+    assert any("--tasks mmlu" in c and "--limit 8" in c for c in lean_cmds)
     assert any("--tasks gsm8k" in c and "--limit 150" in c for c in lean_cmds)
 
     assert extract_p3_answer("Reasoning... The answer is B.", "mc_letter") == "B"

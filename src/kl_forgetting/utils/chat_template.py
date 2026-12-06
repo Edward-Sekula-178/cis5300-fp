@@ -7,13 +7,14 @@ from typing import Any
 from kl_forgetting.utils.hashing import sha256_object
 
 # Canonical ChatML template matching Qwen3 instruct with thinking strictly disabled.
+# Includes Qwen3's official empty <think></think> prefix so thinking mode never triggers.
 # Frozen across all sizes (S1-S5), training, KL probes, and lm-evaluation-harness runs.
 FIXED_QWEN3_CHAT_TEMPLATE = (
     "{%- for message in messages %}"
     "{{- '<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n' }}"
     "{%- endfor %}"
     "{%- if add_generation_prompt %}"
-    "{{- '<|im_start|>assistant\\n' }}"
+    "{{- '<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n' }}"
     "{%- endif %}"
 )
 
@@ -45,7 +46,7 @@ def format_chat_messages(
         content = msg["content"]
         parts.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
     if add_generation_prompt:
-        parts.append("<|im_start|>assistant\n")
+        parts.append("<|im_start|>assistant\n<think>\n\n</think>\n\n")
     return "".join(parts)
 
 
