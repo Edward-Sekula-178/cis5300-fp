@@ -117,7 +117,7 @@ def _lm_eval_task_specs(
             ("arc_challenge", 0, 300, False, []),
             ("hellaswag", 0, 300, False, []),
             ("ifeval", 0, 150, True, []),
-            ("humaneval", 0, None, True, ["--confirm_run_unsafe_code"]),
+            ("humaneval", 0, None, True, []),
         ]
         if tier != "C":
             specs.append(("gsm8k", 0, 150, True, []))
@@ -129,7 +129,7 @@ def _lm_eval_task_specs(
         ("arc_challenge", 0, None, False, []),
         ("hellaswag", 0, 2000, False, []),
         ("ifeval", 0, None, True, []),
-        ("humaneval", 0, None, True, ["--confirm_run_unsafe_code"]),
+        ("humaneval", 0, None, True, []),
     ]
     if tier != "C":
         specs.append(("gsm8k", 0, None, True, []))
