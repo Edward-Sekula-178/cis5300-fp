@@ -54,6 +54,24 @@ def _apply_shims() -> None:
 
         vllm_mod.LLM = LLM  # type: ignore[attr-defined]
         vllm_mod.SamplingParams = SamplingParams  # type: ignore[attr-defined]
+        if not getattr(LLM.generate, "_kl_forgetting_patched", False):
+            _orig_llm_generate = LLM.generate
+
+            def _patched_llm_generate(
+                self,  # type: ignore[no-untyped-def]
+                prompts=None,  # type: ignore[no-untyped-def]
+                sampling_params=None,  # type: ignore[no-untyped-def]
+                prompt_token_ids=None,  # type: ignore[no-untyped-def]
+                **kwargs,  # type: ignore[no-untyped-def]
+            ):
+                if prompts is None and prompt_token_ids is not None:
+                    prompts = [{"prompt_token_ids": list(ids)} for ids in prompt_token_ids]
+                return _orig_llm_generate(
+                    self, prompts=prompts, sampling_params=sampling_params, **kwargs
+                )
+
+            _patched_llm_generate._kl_forgetting_patched = True  # type: ignore[attr-defined]
+            LLM.generate = _patched_llm_generate  # type: ignore[method-assign]
         try:
             from vllm.lora.request import LoRARequest
 
@@ -92,6 +110,25 @@ def _apply_shims() -> None:
             return {k: v for k, v in out.items() if k in _sp_params or k == "until"}
 
         vllm_mod.VLLM.modify_gen_kwargs = staticmethod(_patched_modify_gen_kwargs)  # type: ignore[method-assign]
+    except ImportError:
+        pass
+
+    # 3b. HF fallback safety: transformers 5.x rejects temperature=0.0 when do_sample=False
+    try:
+        from lm_eval.models.huggingface import HFLM
+
+        if not getattr(HFLM._model_generate, "_kl_forgetting_patched", False):
+            _orig_hf_gen = HFLM._model_generate
+
+            def _patched_hf_gen(self, context, max_length, stop, **generation_kwargs):  # type: ignore[no-untyped-def]
+                kw = dict(generation_kwargs)
+                if kw.get("do_sample") is False:
+                    kw.pop("temperature", None)
+                    kw.pop("top_p", None)
+                return _orig_hf_gen(self, context, max_length, stop, **kw)
+
+            _patched_hf_gen._kl_forgetting_patched = True  # type: ignore[attr-defined]
+            HFLM._model_generate = _patched_hf_gen  # type: ignore[method-assign]
     except ImportError:
         pass
 
