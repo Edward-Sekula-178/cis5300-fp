@@ -146,7 +146,7 @@ def _select_train_fn(size: str, lean_mode: bool = False) -> modal.Function:
     if lean_mode:
         return {
             "S1": train_run_l40s,
-            "S2": train_run_l40s,
+            "S2": train_run_a100_1gpu,
             "S3": train_run_a100_2gpu,
             "S4": train_run_4gpu,
             "S5": train_run_8gpu,
@@ -357,6 +357,23 @@ def _exec_train_impl(
     volumes=VOLUMES,
 )
 def train_run_l40s(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
+
+
+@app.function(
+    image=gpu_image,
+    gpu="A100-80GB",
+    cpu=8.0,
+    memory=65536,
+    timeout=43200,
+    retries=modal.Retries(max_retries=2, initial_delay=10.0),
+    volumes=VOLUMES,
+)
+def train_run_a100_1gpu(
     run_id: str,
     spawn_measurements: bool = True,
     budget_cut_level: int = 4,

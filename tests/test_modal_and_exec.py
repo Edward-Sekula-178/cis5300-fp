@@ -98,7 +98,7 @@ def test_modal_app_lpt_ordering_and_gpu_routing() -> None:
     assert {r.tier for r in lean_runs} == {"A", "C"}
     assert all(r.lean_mode for r in lean_runs)
     assert modal_app._select_train_fn("S1", lean_mode=True) is modal_app.train_run_l40s
-    assert modal_app._select_train_fn("S2", lean_mode=True) is modal_app.train_run_l40s
+    assert modal_app._select_train_fn("S2", lean_mode=True) is modal_app.train_run_a100_1gpu
     assert modal_app._select_train_fn("S3", lean_mode=True) is modal_app.train_run_a100_2gpu
     assert modal_app._select_measure_fn("S1", lean_mode=True) is modal_app.measure_ckpt_l40s
     assert modal_app._select_measure_fn("S3", lean_mode=True) is modal_app.measure_ckpt_a100
