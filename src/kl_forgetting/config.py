@@ -43,6 +43,8 @@ SFT_CHECKPOINT_STEPS: tuple[int, ...] = (0, 20, 50, 100, 200, 400, 600, 800, 100
 GRPO_CHECKPOINT_STEPS: tuple[int, ...] = (0, 10, 25, 50, 100, 200, 300, 400, 500)
 PILOT_SFT_CHECKPOINT_STEPS: tuple[int, ...] = (0, 20, 50, 100, 200)
 PILOT_GRPO_CHECKPOINT_STEPS: tuple[int, ...] = (0, 10, 25, 50, 100)
+LEAN_SFT_CHECKPOINT_STEPS: tuple[int, ...] = (0, 40, 80)
+LEAN_GRPO_CHECKPOINT_STEPS: tuple[int, ...] = (0, 15, 30)
 
 S4_S5_HEAVY_SFT_STEPS: frozenset[int] = frozenset({0, 100, 400, 1000})
 S4_S5_HEAVY_GRPO_STEPS: frozenset[int] = frozenset({0, 50, 200, 500})
@@ -78,6 +80,7 @@ class RunSpec:
     lora_rank: int | None = None
     execution_phase: int = 1
     include_in_analysis: bool = True
+    lean_mode: bool = False
     extra: dict[str, object] = field(default_factory=dict)
 
     @property
@@ -105,12 +108,16 @@ class RunSpec:
 
     @property
     def total_steps(self) -> int:
+        if self.lean_mode:
+            return 80 if self.family == "sft_rft" else 30
         if self.tier == "P":
             return 200 if self.family == "sft_rft" else 100
         return 1000 if self.family == "sft_rft" else 500
 
     @property
     def checkpoint_steps(self) -> tuple[int, ...]:
+        if self.lean_mode:
+            return LEAN_SFT_CHECKPOINT_STEPS if self.family == "sft_rft" else LEAN_GRPO_CHECKPOINT_STEPS
         if self.tier == "P":
             return PILOT_SFT_CHECKPOINT_STEPS if self.family == "sft_rft" else PILOT_GRPO_CHECKPOINT_STEPS
         return SFT_CHECKPOINT_STEPS if self.family == "sft_rft" else GRPO_CHECKPOINT_STEPS
@@ -153,15 +160,83 @@ def build_run_grid(
     tiers: list[TierCode] | None = None,
     budget_cut_level: int = 0,
 ) -> list[RunSpec]:
-    """Build the exact 96-run grid (4 pilot + 92 analysis).
+    """Build the exact 96-run grid (4 pilot + 92 analysis), or budget-cut subsets.
 
-    budget_cut_level drops runs strictly in the brief's priority order:
+    budget_cut_level drops runs strictly in priority order:
       0: full grid (96 runs: 4 pilot + 92 analysis)
       1: drop Tier D (-8 runs)
       2: also drop Tier B (-4 runs)
-      3: also drop Tier A S4 low-LR (-4 runs)
-    Tier A-rep is NEVER dropped.
+      3: also drop Tier A S4 low-LR (-4 runs; 80 runs total)
+      4: <$100 lean full-H1-H6 grid (20 runs across S1/S2/S3, all 4 methods M1-M4,
+         Tier A + Tier C, 80 SFT / 30 GRPO steps, 3 ckpts/run, compact lm-eval)
+    Tier A-rep is NEVER dropped at levels 0-3.
     """
+    if budget_cut_level >= 4:
+        lean_runs: list[RunSpec] = []
+        # Tier A (T1): S1 (4 methods x 2 LRs = 8), S2 (4 methods x high = 4), S3 (4 methods x mid = 4)
+        for method in ("M1", "M2", "M3", "M4"):
+            for lr_code in ("low", "high"):
+                lean_runs.append(
+                    RunSpec(
+                        tier="A",
+                        task="T1",
+                        size="S1",
+                        method=method,
+                        lr_code=lr_code,
+                        seed=0,
+                        execution_phase=4,
+                        include_in_analysis=True,
+                        lean_mode=True,
+                    )
+                )
+        for method in ("M1", "M2", "M3", "M4"):
+            lean_runs.append(
+                RunSpec(
+                    tier="A",
+                    task="T1",
+                    size="S2",
+                    method=method,
+                    lr_code="high",
+                    seed=0,
+                    execution_phase=4,
+                    include_in_analysis=True,
+                    lean_mode=True,
+                )
+            )
+        for method in ("M1", "M2", "M3", "M4"):
+            lean_runs.append(
+                RunSpec(
+                    tier="A",
+                    task="T1",
+                    size="S3",
+                    method=method,
+                    lr_code="mid",
+                    seed=0,
+                    execution_phase=5,
+                    include_in_analysis=True,
+                    lean_mode=True,
+                )
+            )
+        # Tier C (T2 math / RL's Razor anchor): S1 (4 methods x mid = 4)
+        for method in ("M1", "M2", "M3", "M4"):
+            lean_runs.append(
+                RunSpec(
+                    tier="C",
+                    task="T2",
+                    size="S1",
+                    method=method,
+                    lr_code="mid",
+                    seed=0,
+                    execution_phase=5,
+                    include_in_analysis=True,
+                    lean_mode=True,
+                )
+            )
+        if tiers is not None:
+            allowed = set(tiers)
+            lean_runs = [r for r in lean_runs if r.tier in allowed]
+        return lean_runs
+
     runs: list[RunSpec] = []
 
     # Tier P: Pilot (4 runs, excluded from analysis)
@@ -283,6 +358,8 @@ def build_run_grid(
 _APPROX_TRAIN_NODE_HOURS_8XH100: dict[tuple[SizeCode, str, str], float] = {
     ("S1", "sft_rft", "T1"): 0.6,
     ("S1", "grpo", "T1"): 1.8,
+    ("S1", "sft_rft", "T2"): 0.85,
+    ("S1", "grpo", "T2"): 2.5,
     ("S2", "sft_rft", "T1"): 1.4,
     ("S2", "grpo", "T1"): 4.0,
     ("S2", "sft_rft", "T2"): 2.0,
@@ -321,13 +398,17 @@ def estimate_compute_budget(
 
     for run in runs:
         base_train_nh = _APPROX_TRAIN_NODE_HOURS_8XH100.get((run.size, run.family, run.task), 2.0)
-        if run.tier == "P":
+        if run.lean_mode:
+            base_train_nh *= 0.08 if run.family == "sft_rft" else 0.033
+        elif run.tier == "P":
             base_train_nh *= 0.20  # 200/1000 SFT, 100/500 GRPO
         if run.lora_rank is not None:
             base_train_nh *= 0.65  # LoRA backward/optimizer savings
 
         base_meas_nh = _APPROX_MEAS_NODE_HOURS_8XH100[run.size]
-        if run.tier == "P":
+        if run.lean_mode:
+            base_meas_nh *= 0.0625
+        elif run.tier == "P":
             base_meas_nh *= 0.55
 
         train_gpu_hrs = base_train_nh * 8.0

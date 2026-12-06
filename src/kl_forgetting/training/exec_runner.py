@@ -346,8 +346,11 @@ def _run_sft_or_rft(
     train_df = pd.read_parquet(m1_parquet)
     rng = np.random.default_rng(run.seed)
     global_batch = 64
-    mb = 8 if run.model.params_b <= 1.7 else (4 if run.model.params_b <= 4.0 else 2)
+    mb = 8 if run.model.params_b <= 0.8 else (4 if run.model.params_b <= 4.0 else 2)
     ckpt_set = set(run.checkpoint_steps)
+    rft_refresh_interval = 40 if run.lean_mode else 100
+    rft_pool_prompts = 128 if run.lean_mode else 256
+    rft_n_samples = 8 if run.lean_mode else 16
 
     # Load M1 token budget for M2 parity
     m1_total_tokens = 0
@@ -355,7 +358,7 @@ def _run_sft_or_rft(
     if run.method == "M2" and tb_path.exists():
         budgets = json.loads(tb_path.read_text(encoding="utf-8"))
         m1_total_tokens = int(budgets[run.task]["m1_total_response_tokens"])
-        if run.tier == "P":
+        if run.tier == "P" or run.lean_mode:
             m1_total_tokens = round(m1_total_tokens * (run.total_steps / 1000.0))
 
     rft_pool: list[dict[str, Any]] = []
@@ -364,12 +367,11 @@ def _run_sft_or_rft(
     rft_cursor = 0
 
     for step_idx in range(resume_step, run.total_steps):
-        # M2: refresh RFT rejection-sampling pool every 100 steps
-        if run.method == "M2" and (step_idx % 100 == 0 or not rft_pool):
-            round_idx = step_idx // 100
-            steps_in_round = min(100, run.total_steps - step_idx)
-            # Sample 16 responses/prompt from current policy on 256 prompts (4,096 candidates/round)
-            n_pool_prompts = min(len(train_df), 256)
+        # M2: refresh RFT rejection-sampling pool every round
+        if run.method == "M2" and (step_idx % rft_refresh_interval == 0 or not rft_pool):
+            round_idx = step_idx // rft_refresh_interval
+            steps_in_round = min(rft_refresh_interval, run.total_steps - step_idx)
+            n_pool_prompts = min(len(train_df), rft_pool_prompts)
             round_prompts = train_df.sample(n=n_pool_prompts, random_state=run.seed * 100 + round_idx)
             raw_prompts = [
                 str(r["prompt"][-1]["content"]) if isinstance(r["prompt"], list) else str(r["prompt"])
@@ -379,7 +381,7 @@ def _run_sft_or_rft(
                 model,
                 tok,
                 raw_prompts,
-                n_samples=16,
+                n_samples=rft_n_samples,
                 max_new_tokens=512 if run.task == "T1" else 1024,
                 temperature=1.0,
                 batch_size=8 if run.model.params_b <= 4.0 else 4,
@@ -545,15 +547,16 @@ def _run_grpo(
     if resume_step == 0 and on_checkpoint is not None:
         on_checkpoint(run.run_id, 0, ckpt_root / "step_0")
 
-    prompts_per_step = 64
+    prompts_per_step = 32 if run.lean_mode else 64
     group_size = 8
     max_new_tokens = run.max_new_tokens  # 512 (T1), 1024 (T2)
     loss_const_denom = float(max_new_tokens * group_size)
-    mb = 8 if run.model.params_b <= 1.7 else (4 if run.model.params_b <= 4.0 else 2)
+    mb = 8 if run.model.params_b <= 0.8 else (4 if run.model.params_b <= 4.0 else 2)
     ckpt_set = set(run.checkpoint_steps)
 
     t2_df = pd.read_parquet(datasets_dir / "T2_M3_train.parquet") if run.task == "T2" else None
-    sp_manager = T1SelfPlayRolloutManager(frozen_base_prob=0.20, max_plies=16) if run.task == "T1" else None
+    sp_max_plies = 8 if run.lean_mode else 16
+    sp_manager = T1SelfPlayRolloutManager(frozen_base_prob=0.20, max_plies=sp_max_plies) if run.task == "T1" else None
     rng = np.random.default_rng(run.seed)
     gen_bs = 64 if run.model.params_b <= 1.7 else (32 if run.model.params_b <= 4.0 else 16)
 
@@ -727,11 +730,12 @@ def execute_training_run(
     datasets_dir: str | Path = "artifacts/datasets",
     checkpoints_root: str | Path = "checkpoints",
     on_checkpoint: CheckpointCallback | None = None,
+    budget_cut_level: int = 0,
 ) -> dict[str, Any]:
     """Dispatch any Run ID (`M1`-`M4`, `T1`/`T2`, Full or LoRA) with exact brief settings."""
-    runs = {r.run_id: r for r in build_run_grid()}
+    runs = {r.run_id: r for r in build_run_grid(budget_cut_level=budget_cut_level)}
     if run_id not in runs:
-        raise ValueError(f"Unknown run_id: {run_id}")
+        raise ValueError(f"Unknown run_id '{run_id}' for budget_cut_level={budget_cut_level}")
     run = runs[run_id]
     ds_dir = Path(datasets_dir)
     ckpt_root = Path(checkpoints_root) / run.run_id
@@ -746,11 +750,13 @@ def main() -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--datasets-dir", default="artifacts/datasets")
     parser.add_argument("--checkpoints-root", default="checkpoints")
+    parser.add_argument("--budget-cut", type=int, default=0)
     args = parser.parse_args()
     res = execute_training_run(
         run_id=args.run_id,
         datasets_dir=args.datasets_dir,
         checkpoints_root=args.checkpoints_root,
+        budget_cut_level=args.budget_cut,
     )
     print(json.dumps(res, indent=2))
 

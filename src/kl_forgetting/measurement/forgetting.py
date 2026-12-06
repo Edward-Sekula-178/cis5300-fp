@@ -106,8 +106,24 @@ def patch_transformers_for_lm_eval() -> None:
         PreTrainedTokenizerBase.apply_chat_template = _wrapped_apply_chat_template  # type: ignore[method-assign]
 
 
-def _lm_eval_task_specs(tier: TierCode) -> list[tuple[str, int, int | None, bool, list[str]]]:
-    specs: list[tuple[str, int, int | None, bool, list[str]]] = [
+def _lm_eval_task_specs(
+    tier: TierCode,
+    lean_mode: bool = False,
+) -> list[tuple[str, int, int | None, bool, list[str]]]:
+    if lean_mode:
+        specs: list[tuple[str, int, int | None, bool, list[str]]] = [
+            ("mmlu", 0, 300, False, []),
+            ("mmlu", 5, 300, False, []),
+            ("arc_challenge", 0, 300, False, []),
+            ("hellaswag", 0, 300, False, []),
+            ("ifeval", 0, 150, True, []),
+            ("humaneval", 0, None, True, ["--confirm_run_unsafe_code"]),
+        ]
+        if tier != "C":
+            specs.append(("gsm8k", 0, 150, True, []))
+        return specs
+
+    specs = [
         ("mmlu", 0, 2000, False, []),
         ("mmlu", 5, 2000, False, []),
         ("arc_challenge", 0, None, False, []),
@@ -129,6 +145,7 @@ def build_lm_eval_commands(
     batch_size: str = "auto",
     seed: int = 42,
     python_exe: str = "python3",
+    lean_mode: bool = False,
 ) -> list[str]:
     """Generate exact lm-evaluation-harness commands with fixed chat template & thinking disabled."""
     out = Path(output_dir)
@@ -158,7 +175,7 @@ def build_lm_eval_commands(
     ]
 
     commands: list[str] = []
-    for task_name, n_shot, limit, is_gen, extra in _lm_eval_task_specs(tier):
+    for task_name, n_shot, limit, is_gen, extra in _lm_eval_task_specs(tier, lean_mode=lean_mode):
         tag = f"{task_name}_{n_shot}shot" if task_name == "mmlu" else task_name
         cmd = list(common) + [
             "--tasks",
@@ -183,19 +200,22 @@ def run_lm_eval_suite(
     tier: TierCode,
     tensor_parallel_size: int = 1,
     seed: int = 42,
+    lean_mode: bool = False,
 ) -> None:
     """Execute lm-eval suite via vLLM, automatically falling back to HF backend on vLLM errors."""
     import subprocess
 
     out = Path(output_dir)
-    task_specs = _lm_eval_task_specs(tier)
+    task_specs = _lm_eval_task_specs(tier, lean_mode=lean_mode)
     vllm_cmds = build_lm_eval_commands(
         checkpoint_path, output_dir, tier=tier, model_backend="vllm",
         tensor_parallel_size=tensor_parallel_size, seed=seed, python_exe=sys.executable,
+        lean_mode=lean_mode,
     )
     hf_cmds = build_lm_eval_commands(
         checkpoint_path, output_dir, tier=tier, model_backend="hf",
         tensor_parallel_size=1, batch_size="auto", seed=seed, python_exe=sys.executable,
+        lean_mode=lean_mode,
     )
     use_hf = False
     for (task_name, n_shot, _, _, _), v_cmd, h_cmd in zip(task_specs, vllm_cmds, hf_cmds):

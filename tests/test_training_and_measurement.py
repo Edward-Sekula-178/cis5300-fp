@@ -120,6 +120,11 @@ def test_lm_eval_commands_and_p3_answer_extraction() -> None:
     assert len(gsm_cmds) == 1 and "--gen_kwargs" in gsm_cmds[0]
     assert all("kl_forgetting.measurement.forgetting" in c for c in cmds_a)
 
+    lean_cmds = build_lm_eval_commands("Qwen/Qwen3-0.6B", "evals/out", tier="A", lean_mode=True)
+    assert len(lean_cmds) == 7
+    assert any("--tasks mmlu" in c and "--limit 300" in c for c in lean_cmds)
+    assert any("--tasks gsm8k" in c and "--limit 150" in c for c in lean_cmds)
+
     assert extract_p3_answer("Reasoning... The answer is B.", "mc_letter") == "B"
     assert extract_p3_answer("Steps -> \\boxed{42}", "math") == "42"
     assert extract_p3_answer("Best move: <move>24/18 13/8</move>", "move") == "24/18 13/8"

@@ -142,7 +142,15 @@ def _study_paths() -> dict[str, Path]:
     }
 
 
-def _select_train_fn(size: str) -> modal.Function:
+def _select_train_fn(size: str, lean_mode: bool = False) -> modal.Function:
+    if lean_mode:
+        return {
+            "S1": train_run_l40s,
+            "S2": train_run_l40s,
+            "S3": train_run_a100_2gpu,
+            "S4": train_run_4gpu,
+            "S5": train_run_8gpu,
+        }[size]
     return {
         "S1": train_run_1gpu,
         "S2": train_run_1gpu,
@@ -152,7 +160,15 @@ def _select_train_fn(size: str) -> modal.Function:
     }[size]
 
 
-def _select_measure_fn(size: str) -> modal.Function:
+def _select_measure_fn(size: str, lean_mode: bool = False) -> modal.Function:
+    if lean_mode:
+        return {
+            "S1": measure_ckpt_l40s,
+            "S2": measure_ckpt_l40s,
+            "S3": measure_ckpt_a100,
+            "S4": measure_ckpt_1gpu,
+            "S5": measure_ckpt_2gpu,
+        }[size]
     return {
         "S1": measure_ckpt_1gpu,
         "S2": measure_ckpt_1gpu,
@@ -162,7 +178,15 @@ def _select_measure_fn(size: str) -> modal.Function:
     }[size]
 
 
-def _select_step0_fn(size: str) -> modal.Function:
+def _select_step0_fn(size: str, lean_mode: bool = False) -> modal.Function:
+    if lean_mode:
+        return {
+            "S1": step0_baseline_l40s,
+            "S2": step0_baseline_l40s,
+            "S3": step0_baseline_a100,
+            "S4": step0_baseline_1gpu,
+            "S5": step0_baseline_2gpu,
+        }[size]
     return {
         "S1": step0_baseline_1gpu,
         "S2": step0_baseline_1gpu,
@@ -233,7 +257,7 @@ def freeze_artifacts(
 # ---------------------------------------------------------------------------
 # Stage 2: Parallel Step-0 Baselines (Right-Sized per Model Scale)
 # ---------------------------------------------------------------------------
-def _exec_step0_impl(size: str) -> dict[str, Any]:
+def _exec_step0_impl(size: str, lean_mode: bool = False) -> dict[str, Any]:
     from kl_forgetting.measurement.engine import run_step0_baseline_for_size
 
     study_vol.reload()
@@ -252,45 +276,61 @@ def _exec_step0_impl(size: str) -> dict[str, Any]:
         datasets_dir=paths["datasets"],
         device="cuda",
         on_phase_done=_commit_phase,
+        lean_mode=lean_mode,
     )
     study_vol.commit()
     hf_cache_vol.commit()
     return res
 
 
+@app.function(image=gpu_image, gpu="L40S", cpu=8.0, memory=65536, timeout=21600, volumes=VOLUMES)
+def step0_baseline_l40s(size: str, lean_mode: bool = True) -> dict[str, Any]:
+    return _exec_step0_impl(size, lean_mode=lean_mode)
+
+
+@app.function(image=gpu_image, gpu="A100-80GB", cpu=8.0, memory=65536, timeout=21600, volumes=VOLUMES)
+def step0_baseline_a100(size: str, lean_mode: bool = True) -> dict[str, Any]:
+    return _exec_step0_impl(size, lean_mode=lean_mode)
+
+
 @app.function(image=gpu_image, gpu="H100", cpu=8.0, memory=65536, timeout=21600, volumes=VOLUMES)
-def step0_baseline_1gpu(size: str) -> dict[str, Any]:
-    return _exec_step0_impl(size)
+def step0_baseline_1gpu(size: str, lean_mode: bool = False) -> dict[str, Any]:
+    return _exec_step0_impl(size, lean_mode=lean_mode)
 
 
 @app.function(image=gpu_image, gpu="H100:2", cpu=16.0, memory=131072, timeout=28800, volumes=VOLUMES)
-def step0_baseline_2gpu(size: str) -> dict[str, Any]:
-    return _exec_step0_impl(size)
+def step0_baseline_2gpu(size: str, lean_mode: bool = False) -> dict[str, Any]:
+    return _exec_step0_impl(size, lean_mode=lean_mode)
 
 
 @app.function(image=gpu_image, gpu="H100:4", cpu=32.0, memory=262144, timeout=36000, volumes=VOLUMES)
-def step0_baseline_4gpu(size: str) -> dict[str, Any]:
-    return _exec_step0_impl(size)
+def step0_baseline_4gpu(size: str, lean_mode: bool = False) -> dict[str, Any]:
+    return _exec_step0_impl(size, lean_mode=lean_mode)
 
 
 # ---------------------------------------------------------------------------
 # Stage 3: Parallel Training Workers with Pipelined Async Measurement Spawning
 # ---------------------------------------------------------------------------
-def _exec_train_impl(run_id: str, spawn_measurements: bool = True) -> dict[str, Any]:
+def _exec_train_impl(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
     from kl_forgetting.config import build_run_grid
     from kl_forgetting.training.exec_runner import execute_training_run
 
     study_vol.reload()
     paths = _study_paths()
-    runs = {r.run_id: r for r in build_run_grid()}
+    runs = {r.run_id: r for r in build_run_grid(budget_cut_level=budget_cut_level)}
     run = runs[run_id]
-    measure_fn = _select_measure_fn(run.size)
+    lean_mode = run.lean_mode
+    measure_fn = _select_measure_fn(run.size, lean_mode=lean_mode)
     spawned_call_ids: list[str] = []
 
     def _on_ckpt(rid: str, step: int, ckpt_dir: Path) -> None:
         study_vol.commit()
         if spawn_measurements:
-            call = measure_fn.spawn(rid, int(step))
+            call = measure_fn.spawn(rid, int(step), True, budget_cut_level)
             spawned_call_ids.append(str(call.object_id))
             print(f"[{rid}] Committed step_{step} and spawned async measurement {call.object_id}")
 
@@ -299,11 +339,46 @@ def _exec_train_impl(run_id: str, spawn_measurements: bool = True) -> dict[str, 
         datasets_dir=paths["datasets"],
         checkpoints_root=paths["checkpoints"],
         on_checkpoint=_on_ckpt,
+        budget_cut_level=budget_cut_level,
     )
     study_vol.commit()
     hf_cache_vol.commit()
     res["spawned_measurement_calls"] = spawned_call_ids
     return res
+
+
+@app.function(
+    image=gpu_image,
+    gpu="L40S",
+    cpu=8.0,
+    memory=65536,
+    timeout=43200,
+    retries=modal.Retries(max_retries=2, initial_delay=10.0),
+    volumes=VOLUMES,
+)
+def train_run_l40s(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
+
+
+@app.function(
+    image=gpu_image,
+    gpu="A100-80GB:2",
+    cpu=16.0,
+    memory=131072,
+    timeout=57600,
+    retries=modal.Retries(max_retries=2, initial_delay=10.0),
+    volumes=VOLUMES,
+)
+def train_run_a100_2gpu(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
 
 
 @app.function(
@@ -315,8 +390,12 @@ def _exec_train_impl(run_id: str, spawn_measurements: bool = True) -> dict[str, 
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def train_run_1gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, Any]:
-    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements)
+def train_run_1gpu(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 3,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
 
 
 @app.function(
@@ -328,8 +407,12 @@ def train_run_1gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, An
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def train_run_2gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, Any]:
-    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements)
+def train_run_2gpu(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 3,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
 
 
 @app.function(
@@ -341,8 +424,12 @@ def train_run_2gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, An
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def train_run_4gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, Any]:
-    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements)
+def train_run_4gpu(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 3,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
 
 
 @app.function(
@@ -354,20 +441,29 @@ def train_run_4gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, An
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def train_run_8gpu(run_id: str, spawn_measurements: bool = True) -> dict[str, Any]:
-    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements)
+def train_run_8gpu(
+    run_id: str,
+    spawn_measurements: bool = True,
+    budget_cut_level: int = 0,
+) -> dict[str, Any]:
+    return _exec_train_impl(run_id, spawn_measurements=spawn_measurements, budget_cut_level=budget_cut_level)
 
 
 # ---------------------------------------------------------------------------
 # Stage 4: Parallel Checkpoint Measurement Workers (Race-Free Shard Output)
 # ---------------------------------------------------------------------------
-def _exec_measure_impl(run_id: str, step: int, skip_if_exists: bool = True) -> dict[str, Any]:
+def _exec_measure_impl(
+    run_id: str,
+    step: int,
+    skip_if_exists: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
     from kl_forgetting.config import build_run_grid
     from kl_forgetting.measurement.engine import measure_checkpoint
 
     study_vol.reload()
     paths = _study_paths()
-    runs = {r.run_id: r for r in build_run_grid()}
+    runs = {r.run_id: r for r in build_run_grid(budget_cut_level=budget_cut_level)}
     run = runs[run_id]
     ckpt_path = paths["checkpoints"] / run_id / f"step_{step}"
     if step > 0 and not ckpt_path.exists():
@@ -393,6 +489,42 @@ def _exec_measure_impl(run_id: str, step: int, skip_if_exists: bool = True) -> d
 
 @app.function(
     image=gpu_image,
+    gpu="L40S",
+    cpu=8.0,
+    memory=65536,
+    timeout=14400,
+    retries=modal.Retries(max_retries=2, initial_delay=10.0),
+    volumes=VOLUMES,
+)
+def measure_ckpt_l40s(
+    run_id: str,
+    step: int,
+    skip_if_exists: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
+    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists, budget_cut_level=budget_cut_level)
+
+
+@app.function(
+    image=gpu_image,
+    gpu="A100-80GB",
+    cpu=8.0,
+    memory=65536,
+    timeout=14400,
+    retries=modal.Retries(max_retries=2, initial_delay=10.0),
+    volumes=VOLUMES,
+)
+def measure_ckpt_a100(
+    run_id: str,
+    step: int,
+    skip_if_exists: bool = True,
+    budget_cut_level: int = 4,
+) -> dict[str, Any]:
+    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists, budget_cut_level=budget_cut_level)
+
+
+@app.function(
+    image=gpu_image,
     gpu="H100",
     cpu=8.0,
     memory=65536,
@@ -400,8 +532,13 @@ def _exec_measure_impl(run_id: str, step: int, skip_if_exists: bool = True) -> d
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def measure_ckpt_1gpu(run_id: str, step: int, skip_if_exists: bool = True) -> dict[str, Any]:
-    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists)
+def measure_ckpt_1gpu(
+    run_id: str,
+    step: int,
+    skip_if_exists: bool = True,
+    budget_cut_level: int = 3,
+) -> dict[str, Any]:
+    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists, budget_cut_level=budget_cut_level)
 
 
 @app.function(
@@ -413,8 +550,13 @@ def measure_ckpt_1gpu(run_id: str, step: int, skip_if_exists: bool = True) -> di
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def measure_ckpt_2gpu(run_id: str, step: int, skip_if_exists: bool = True) -> dict[str, Any]:
-    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists)
+def measure_ckpt_2gpu(
+    run_id: str,
+    step: int,
+    skip_if_exists: bool = True,
+    budget_cut_level: int = 3,
+) -> dict[str, Any]:
+    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists, budget_cut_level=budget_cut_level)
 
 
 @app.function(
@@ -426,8 +568,13 @@ def measure_ckpt_2gpu(run_id: str, step: int, skip_if_exists: bool = True) -> di
     retries=modal.Retries(max_retries=2, initial_delay=10.0),
     volumes=VOLUMES,
 )
-def measure_ckpt_4gpu(run_id: str, step: int, skip_if_exists: bool = True) -> dict[str, Any]:
-    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists)
+def measure_ckpt_4gpu(
+    run_id: str,
+    step: int,
+    skip_if_exists: bool = True,
+    budget_cut_level: int = 3,
+) -> dict[str, Any]:
+    return _exec_measure_impl(run_id, step, skip_if_exists=skip_if_exists, budget_cut_level=budget_cut_level)
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +582,7 @@ def measure_ckpt_4gpu(run_id: str, step: int, skip_if_exists: bool = True) -> di
 # ---------------------------------------------------------------------------
 @app.function(image=cpu_image, cpu=8.0, memory=32768, timeout=3600, volumes=VOLUMES)
 def merge_and_analyze(
-    budget_cut_level: int = 3,
+    budget_cut_level: int = 4,
     prune_after: bool = False,
 ) -> dict[str, Any]:
     from kl_forgetting.measurement.runner import merge_parquet_shards
@@ -546,7 +693,7 @@ def check_pilot_gate_remote() -> dict[str, Any]:
 
 
 @app.function(image=cpu_image, cpu=2.0, memory=8192, timeout=600, volumes=VOLUMES)
-def get_study_status(budget_cut_level: int = 3) -> dict[str, Any]:
+def get_study_status(budget_cut_level: int = 4) -> dict[str, Any]:
     from kl_forgetting.config import build_run_grid
 
     study_vol.reload()
@@ -591,7 +738,7 @@ def get_study_status(budget_cut_level: int = 3) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 @app.function(image=cpu_image, cpu=4.0, memory=16384, timeout=86400, volumes=VOLUMES)
 def orchestrate_study(
-    budget_cut_level: int = 3,
+    budget_cut_level: int = 4,
     tiers: list[str] | None = None,
     sizes: list[str] | None = None,
     skip_pilot_gate: bool = False,
@@ -599,6 +746,8 @@ def orchestrate_study(
 ) -> dict[str, Any]:
     """Run the complete study end-to-end inside Modal with maximal GPU parallelism."""
     from kl_forgetting.config import build_run_grid
+
+    lean_mode = budget_cut_level >= 4
 
     # 1. Freeze probes & datasets
     print("=== Stage 1: Freezing probes P1-P4, eval splits & datasets ===")
@@ -612,20 +761,23 @@ def orchestrate_study(
     needed_sizes = sorted({r.size for r in selected_runs} | {"S1"})
 
     # 2. Parallel Step-0 baselines across all required sizes
-    print(f"=== Stage 2: Launching Step-0 baselines in parallel for {needed_sizes} ===")
-    s0_calls = [_select_step0_fn(sz).spawn(sz) for sz in needed_sizes]
+    print(f"=== Stage 2: Launching Step-0 baselines in parallel for {needed_sizes} (lean_mode={lean_mode}) ===")
+    s0_calls = [_select_step0_fn(sz, lean_mode=lean_mode).spawn(sz, lean_mode) for sz in needed_sizes]
     s0_results = [c.get() for c in s0_calls]
     print(f"Step-0 completed for {len(s0_results)} sizes.")
 
-    # 3. Tier P pilot + gate check
+    # 3. Tier P pilot + gate check (skipped automatically in lean budget_cut_level=4)
     pilot_runs = [r for r in selected_runs if r.tier == "P"]
     if pilot_runs and not skip_pilot_gate:
         print(f"=== Stage 3: Launching {len(pilot_runs)} Tier P pilot runs in parallel ===")
-        p_calls = [_select_train_fn(r.size).spawn(r.run_id, True) for r in pilot_runs]
+        p_calls = [
+            _select_train_fn(r.size, lean_mode=r.lean_mode).spawn(r.run_id, True, budget_cut_level)
+            for r in pilot_runs
+        ]
         p_results = [c.get() for c in p_calls]
         # Ensure all pilot checkpoints are measured before running the gate
         p_meas_calls = [
-            _select_measure_fn(r.size).spawn(r.run_id, int(s), True)
+            _select_measure_fn(r.size, lean_mode=r.lean_mode).spawn(r.run_id, int(s), True, budget_cut_level)
             for r in pilot_runs
             for s in r.checkpoint_steps
         ]
@@ -641,7 +793,7 @@ def orchestrate_study(
     analysis_runs = _sort_runs_lpt([r for r in selected_runs if r.tier != "P"])
     print(f"=== Stage 4: Launching {len(analysis_runs)} analysis runs in parallel (LPT order) ===")
     train_calls = [
-        (r, _select_train_fn(r.size).spawn(r.run_id, True))
+        (r, _select_train_fn(r.size, lean_mode=r.lean_mode).spawn(r.run_id, True, budget_cut_level))
         for r in analysis_runs
     ]
     completed_runs: list[str] = []
@@ -657,7 +809,10 @@ def orchestrate_study(
     # 5. Sweep any checkpoints whose pipelined measurement hasn't landed yet
     print("=== Stage 5: Sweeping any remaining unmeasured checkpoints in parallel ===")
     meas_calls = [
-        (r.checkpoint_id(s), _select_measure_fn(r.size).spawn(r.run_id, int(s), True))
+        (
+            r.checkpoint_id(s),
+            _select_measure_fn(r.size, lean_mode=r.lean_mode).spawn(r.run_id, int(s), True, budget_cut_level),
+        )
         for r in analysis_runs
         if r.run_id in set(completed_runs)
         for s in r.checkpoint_steps
@@ -690,7 +845,7 @@ def orchestrate_study(
 @app.local_entrypoint()
 def main(
     stage: str = "status",
-    budget_cut: int = 3,
+    budget_cut: int = 4,
     tiers: str = "",
     sizes: str = "",
     mode: str = "full",
@@ -712,6 +867,7 @@ def main(
     """
     from kl_forgetting.config import build_run_grid
 
+    lean_mode = budget_cut >= 4
     tier_list = [t.strip() for t in tiers.split(",") if t.strip()] or None
     size_list = [s.strip() for s in sizes.split(",") if s.strip()] or None
 
@@ -725,19 +881,24 @@ def main(
         return
 
     if stage == "step0":
-        target_sizes = size_list or (["S1", "S2", "S3", "S4"] if budget_cut >= 2 else ["S1", "S2", "S3", "S4", "S5"])
-        calls = [_select_step0_fn(sz).spawn(sz) for sz in target_sizes]
+        default_sizes = (
+            ["S1", "S2", "S3"]
+            if budget_cut >= 4
+            else (["S1", "S2", "S3", "S4"] if budget_cut >= 2 else ["S1", "S2", "S3", "S4", "S5"])
+        )
+        target_sizes = size_list or default_sizes
+        calls = [_select_step0_fn(sz, lean_mode=lean_mode).spawn(sz, lean_mode) for sz in target_sizes]
         out = [c.get() for c in calls]
         print(json.dumps(out, indent=2))
         return
 
     if stage == "pilot":
         runs = build_run_grid(tiers=["P"])
-        t_calls = [_select_train_fn(r.size).spawn(r.run_id, True) for r in runs]
+        t_calls = [_select_train_fn(r.size, lean_mode=lean_mode).spawn(r.run_id, True, 0) for r in runs]
         for c in t_calls:
             c.get()
         m_calls = [
-            _select_measure_fn(r.size).spawn(r.run_id, int(s), True)
+            _select_measure_fn(r.size, lean_mode=lean_mode).spawn(r.run_id, int(s), True, 0)
             for r in runs
             for s in r.checkpoint_steps
         ]
@@ -752,7 +913,10 @@ def main(
         if size_list:
             runs = [r for r in runs if r.size in set(size_list)]
         ordered = _sort_runs_lpt(runs)
-        calls = [_select_train_fn(r.size).spawn(r.run_id, True) for r in ordered]
+        calls = [
+            _select_train_fn(r.size, lean_mode=r.lean_mode).spawn(r.run_id, True, budget_cut)
+            for r in ordered
+        ]
         res = [c.get() for c in calls]
         print(f"Completed {len(res)} training runs.")
         return
@@ -762,7 +926,7 @@ def main(
         if size_list:
             runs = [r for r in runs if r.size in set(size_list)]
         calls = [
-            _select_measure_fn(r.size).spawn(r.run_id, int(s), True)
+            _select_measure_fn(r.size, lean_mode=r.lean_mode).spawn(r.run_id, int(s), True, budget_cut)
             for r in runs
             for s in r.checkpoint_steps
         ]

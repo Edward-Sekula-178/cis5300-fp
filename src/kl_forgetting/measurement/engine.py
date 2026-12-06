@@ -493,6 +493,7 @@ def run_step0_baseline_for_size(
     datasets_dir: str | Path = "artifacts/datasets",
     device: str = "cuda",
     on_phase_done: Callable[[str], None] | None = None,
+    lean_mode: bool = False,
 ) -> dict[str, Any]:
     """Execute all Step-0 base-model measurements for `size` with clean GPU memory phasing."""
     import torch
@@ -706,16 +707,16 @@ def run_step0_baseline_for_size(
         base_scores = _load_json(base_scores_path)
     else:
         eval_dir = Path(evals_root) / f"step0_{size}"
-        run_lm_eval_suite(spec.hf_id, eval_dir, tier="A", tensor_parallel_size=tp, seed=42)
+        run_lm_eval_suite(spec.hf_id, eval_dir, tier="A", tensor_parallel_size=tp, seed=42, lean_mode=lean_mode)
         base_scores = collect_lm_eval_scores(eval_dir, tier="A")
         base_scores.update(base_ppl)
         base_scores_path.write_text(json.dumps(base_scores, indent=2) + "\n", encoding="utf-8")
         if on_phase_done is not None:
             on_phase_done("phase_d_base_lm_eval")
 
-    if size == "S1" and not (out / "base_scores_rerun_b.json").exists():
+    if size == "S1" and not lean_mode and not (out / "base_scores_rerun_b.json").exists():
         rerun_dir = Path(evals_root) / "step0_S1_rerun_b"
-        run_lm_eval_suite(spec.hf_id, rerun_dir, tier="A", tensor_parallel_size=tp, seed=43)
+        run_lm_eval_suite(spec.hf_id, rerun_dir, tier="A", tensor_parallel_size=tp, seed=43, lean_mode=lean_mode)
         rerun_scores = collect_lm_eval_scores(rerun_dir, tier="A")
         (out / "base_scores_rerun_b.json").write_text(
             json.dumps(rerun_scores, indent=2) + "\n", encoding="utf-8"
@@ -778,6 +779,11 @@ def measure_checkpoint(
         fwd_responses: dict[str, list[list[str]]] = {}
         ans_responses: dict[str, list[list[str]]] = {}
 
+        fwd_n_samples = 2 if run.lean_mode else 4
+        ans_n_samples = 8 if run.lean_mode else 16
+        probe_item_cap = 128 if run.lean_mode else None
+        ppl_max_tokens = 100_000 if run.lean_mode else 1_000_000
+
         probe_files = [("P1", f"{p1_key}.json"), ("P3", "P3.json"), ("P4", "P4.json")]
         need_vllm = plan.run_token_kl or plan.run_answer_kl
         if need_vllm:
@@ -788,11 +794,11 @@ def measure_checkpoint(
                         pfile = fdir / fname
                         if not pfile.exists():
                             continue
-                        items = _load_json(pfile)
+                        items = _load_json(pfile)[:probe_item_cap]
                         fwd_responses[probe_code] = _sample_responses_batch(
                             merged_path,
                             [str(it["prompt"]) for it in items],
-                            n_samples=4,
+                            n_samples=fwd_n_samples,
                             max_new_tokens=512,
                             temperature=1.0,
                             seed=run.seed * 10_000 + step,
@@ -805,11 +811,11 @@ def measure_checkpoint(
                         pfile = fdir / fname
                         if not pfile.exists():
                             continue
-                        items = _load_json(pfile)
+                        items = _load_json(pfile)[:probe_item_cap]
                         ans_responses[probe_code] = _sample_responses_batch(
                             merged_path,
                             [str(it["prompt"]) for it in items],
-                            n_samples=16,
+                            n_samples=ans_n_samples,
                             max_new_tokens=512,
                             temperature=1.0,
                             seed=run.seed * 10_000 + step + 7,
@@ -830,8 +836,8 @@ def measure_checkpoint(
                 base_ans_cache = s0_dir / f"answer_samples_{cache_tag}.json"
                 if not (pfile.exists() and base_ans_cache.exists() and probe_code in ans_responses):
                     continue
-                items = _load_json(pfile)
-                base_resps = _load_json(base_ans_cache)
+                items = _load_json(pfile)[:probe_item_cap]
+                base_resps = _load_json(base_ans_cache)[:probe_item_cap]
                 pi_resps = ans_responses[probe_code]
 
                 fwd_kls: list[float] = []
@@ -888,7 +894,7 @@ def measure_checkpoint(
                     pfile = fdir / fname
                     if not (pfile.exists() and probe_code in fwd_responses):
                         continue
-                    items = _load_json(pfile)
+                    items = _load_json(pfile)[:probe_item_cap]
                     df_fwd = _compute_full_vocab_kl_on_samples(
                         model_pi, model_pi0, tok, items, fwd_responses[probe_code],
                         plan.checkpoint_id, probe_code, "forward", device=score_dev,
@@ -909,7 +915,7 @@ def measure_checkpoint(
 
                     rev_cache = s0_dir / f"reverse_samples_{p1_key if probe_code == 'P1' else probe_code}.json"
                     if rev_cache.exists():
-                        rev_resps = _load_json(rev_cache)
+                        rev_resps = [r[:fwd_n_samples] for r in _load_json(rev_cache)[:probe_item_cap]]
                         df_rev = _compute_full_vocab_kl_on_samples(
                             model_pi, model_pi0, tok, items, rev_resps,
                             plan.checkpoint_id, probe_code, "reverse", device=score_dev,
@@ -952,10 +958,12 @@ def measure_checkpoint(
                 mean_cka, _ = cka_every_nth_layer(hs_pi0, hs_pi, stride=4)
                 metric_rows.append(make_metric_row(run, step, "P2", "cka_mean", mean_cka))
 
-            # Generic perplexity (1M tokens disjoint from P2)
+            # Generic perplexity (1M tokens full, 100k tokens lean)
             if plan.run_full_forgetting and (fdir / "eval_perplexity_docs.json").exists():
                 ppl_docs = _load_json(fdir / "eval_perplexity_docs.json")
-                ppl_metrics = compute_generic_perplexity_torch(model_pi, tok, ppl_docs, device=score_dev)
+                ppl_metrics = compute_generic_perplexity_torch(
+                    model_pi, tok, ppl_docs, max_tokens=ppl_max_tokens, device=score_dev
+                )
 
             # Compute weight-space deltas & Fisher distance streaming parameter-by-parameter
             # to avoid materializing two full fp32 parameter dicts (65+ GiB on 8B) in CPU RAM.
@@ -1025,7 +1033,9 @@ def measure_checkpoint(
                 ckpt_scores = dict(base_scores)
             else:
                 eval_dir = Path(evals_root) / plan.checkpoint_id
-                run_lm_eval_suite(merged_path, eval_dir, tier=run.tier, tensor_parallel_size=tp)
+                run_lm_eval_suite(
+                    merged_path, eval_dir, tier=run.tier, tensor_parallel_size=tp, lean_mode=run.lean_mode
+                )
                 ckpt_scores = collect_lm_eval_scores(eval_dir, tier=run.tier)
                 ckpt_scores.update(ppl_metrics)
 

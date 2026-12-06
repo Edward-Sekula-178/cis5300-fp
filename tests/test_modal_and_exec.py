@@ -89,3 +89,18 @@ def test_modal_app_lpt_ordering_and_gpu_routing() -> None:
     assert modal_app._select_train_fn("S5") is modal_app.train_run_8gpu
     assert modal_app._select_measure_fn("S4") is modal_app.measure_ckpt_1gpu
     assert modal_app._select_measure_fn("S5") is modal_app.measure_ckpt_2gpu
+
+    # Lean mode (budget_cut_level=4): <$100 L40S/A100-80GB mix
+    lean_runs = build_run_grid(budget_cut_level=4)
+    assert len(lean_runs) == 20
+    assert {r.size for r in lean_runs} == {"S1", "S2", "S3"}
+    assert {r.method for r in lean_runs} == {"M1", "M2", "M3", "M4"}
+    assert {r.tier for r in lean_runs} == {"A", "C"}
+    assert all(r.lean_mode for r in lean_runs)
+    assert modal_app._select_train_fn("S1", lean_mode=True) is modal_app.train_run_l40s
+    assert modal_app._select_train_fn("S2", lean_mode=True) is modal_app.train_run_l40s
+    assert modal_app._select_train_fn("S3", lean_mode=True) is modal_app.train_run_a100_2gpu
+    assert modal_app._select_measure_fn("S1", lean_mode=True) is modal_app.measure_ckpt_l40s
+    assert modal_app._select_measure_fn("S3", lean_mode=True) is modal_app.measure_ckpt_a100
+    assert modal_app._select_step0_fn("S2", lean_mode=True) is modal_app.step0_baseline_l40s
+    assert modal_app._select_step0_fn("S3", lean_mode=True) is modal_app.step0_baseline_a100
