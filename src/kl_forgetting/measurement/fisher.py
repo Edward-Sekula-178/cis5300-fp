@@ -72,7 +72,9 @@ def estimate_true_diagonal_fisher_torch(
     if hasattr(model, "gradient_checkpointing_enable"):
         model.gradient_checkpointing_enable()
     total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    accum_device = "cpu" if total_params > 5_000_000_000 else device
+    # 8B params fit on an 80GB H100 (16.4GB weights + 16.4GB grad + 32.8GB fp32 accum = 65.6GB);
+    # only offload accumulator to CPU for >10B models (e.g. 14B) to avoid 30x PCIe slowdown on S4.
+    accum_device = "cpu" if total_params > 10_000_000_000 else device
     fisher_accum: dict[str, torch.Tensor] = {
         name: torch.zeros(p.shape, dtype=torch.float32, device=accum_device)
         for name, p in model.named_parameters()
@@ -97,10 +99,12 @@ def estimate_true_diagonal_fisher_torch(
 
         for name, p in model.named_parameters():
             if p.requires_grad and p.grad is not None:
-                g2 = p.grad.detach().float() ** 2
+                g2 = p.grad.detach().float().pow_(2)
+                p.grad = None
                 if accum_device == "cpu":
                     fisher_accum[name].add_(g2.cpu())
                 else:
                     fisher_accum[name].add_(g2)
+                del g2
 
     return {name: (acc / float(n_samples)).cpu().numpy() for name, acc in fisher_accum.items()}

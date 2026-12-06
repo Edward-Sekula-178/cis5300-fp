@@ -120,7 +120,7 @@ def build_lm_eval_commands(
         ("arc_challenge", 0, None, False, []),
         ("hellaswag", 0, 2000, False, []),
         ("ifeval", 0, None, True, []),
-        ("humaneval", 0, None, True, ["--confirm_run_unsafe_code"]),
+        ("humaneval", 0, None, True, []),
     ]
     if tier != "C":
         task_specs.append(("gsm8k", 0, None, True, []))
