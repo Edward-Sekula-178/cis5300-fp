@@ -1,0 +1,24 @@
+{
+  "num_runs": 20,
+  "num_analysis_runs": 20,
+  "gpus_per_node": 1,
+  "train_gpu_hours": 17.8,
+  "meas_gpu_hours": 13.8,
+  "total_gpu_hours": 31.6,
+  "train_node_hours": 17.8,
+  "meas_node_hours": 13.8,
+  "total_node_hours": 31.6,
+  "by_tier": {
+    "A": {
+      "runs": 16,
+      "train_node_hours": 15.4,
+      "meas_node_hours": 12.0
+    },
+    "C": {
+      "runs": 4,
+      "train_node_hours": 2.4,
+      "meas_node_hours": 1.8
+    }
+  },
+  "budget_cut_level": 4
+}

@@ -1,0 +1,15 @@
+{
+  "trajectories": {
+    "n": 32,
+    "method": "statsmodels_mixedlm",
+    "kl_coef": 0.0035803512696380205,
+    "kl_se": 0.002696890009348229,
+    "kl_pvalue": 0.1843151755924699,
+    "step_coef": 0.019078056987154552
+  },
+  "low_rank_tier_d": {
+    "n": 4,
+    "lora_shift_coef": NaN,
+    "lora_shift_p": NaN
+  }
+}

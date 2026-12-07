@@ -1,0 +1,4 @@
+normalization,column,n,slope_equality_f,slope_equality_p,slope_std_across_sizes
+per_token_kl,P1__kl_forward_per_token,16,0.674937278864206,0.5309390788336856,0.006831414772827271
+summed_kl,P1__kl_forward_sum,16,0.6559781860450206,0.5398975946972346,0.006334150467944073
+kl_over_entropy_pi0,P1__kl_norm_entropy,16,0.6656810079378813,0.5352903654026675,0.007569962686741033

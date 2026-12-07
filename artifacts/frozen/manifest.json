@@ -1,0 +1,83 @@
+{
+  "artifacts": {
+    "P1_T1": {
+      "content_sha256": "ec097229e2db6db8bff458e1824052f9496366befffccdd3ab5e0012c83964df",
+      "count": 512,
+      "file_sha256": "6cbd30faa297caf02a40e7b8e1112c9e42b34c5788de561139e47dba7693ab8f",
+      "parquet_path": "/vol/study/artifacts/frozen/P1_T1.parquet",
+      "parquet_sha256": "a1122c6c32f4f49c7bbfef2d5cdbe5f034e205101cefbc03453b1400a4c71582",
+      "path": "/vol/study/artifacts/frozen/P1_T1.json"
+    },
+    "P1_T2": {
+      "content_sha256": "00da72eb38c74b0d244fd73fc920169e14fff20320942d4ba6dc3fb65929810f",
+      "count": 512,
+      "file_sha256": "77f5bca73d4bf57db6fd6d67a4deb02b87287162ba0ca1d4c67a7cea6f4bf029",
+      "parquet_path": "/vol/study/artifacts/frozen/P1_T2.parquet",
+      "parquet_sha256": "7abbac3a589ae743949c14b47ef6f509be047d0c6d92cb028506dd8574f835bb",
+      "path": "/vol/study/artifacts/frozen/P1_T2.json"
+    },
+    "P2": {
+      "content_sha256": "50cd078ab1354ee74d220113143176fba32b1898b9e54983f232291a7570c002",
+      "count": 512,
+      "file_sha256": "fd30c7884f935c8f0b92552ee402c4e4b46132fb83e249f2f07ab0cf46dfe9d9",
+      "path": "/vol/study/artifacts/frozen/P2.json"
+    },
+    "P3": {
+      "content_sha256": "7f4e20955bbb8534d687dbcc0421c3b1f41a644f07a003ac227575062939d9e3",
+      "count": 384,
+      "file_sha256": "ac95e660d5b28a0a7482f46498bfd0a73c1a4436b63a831723a361c43d2b41ac",
+      "path": "/vol/study/artifacts/frozen/P3.json"
+    },
+    "P4": {
+      "content_sha256": "a62989b7d3a5f06eb2e664942318ebcf40a3c318f124b7e44f84895d826c0727",
+      "count": 512,
+      "file_sha256": "109bf868e112d56dd9ae63bfc29f68a5fc49f157a582840d10830a1653405a8c",
+      "path": "/vol/study/artifacts/frozen/P4.json"
+    },
+    "eval_item_ids": {
+      "content_sha256": "311696eb1594eba92daff580b1a5d14de50a5fad2b65a6970af6dbec7c242469",
+      "count": 7068,
+      "file_sha256": "1dbc39769c3e582ea7153e2c1b43137e3009ca0f6d3b7a731353ddff3f9dd165",
+      "path": "/vol/study/artifacts/frozen/eval_item_ids.json"
+    },
+    "eval_perplexity_docs": {
+      "content_sha256": "0ccfc241ecc8e8e692710561e9df5a858d220fb4ae315d47c0fc3ecb37021826",
+      "count": 1516,
+      "file_sha256": "1ca404f2465bfd39bcf8ae183e5b0ae49bb9973cc3ae39438b64bd56029dbb11",
+      "path": "/vol/study/artifacts/frozen/eval_perplexity_docs.json",
+      "total_tokens": 1001337
+    }
+  },
+  "chat_template": {
+    "enable_thinking": false,
+    "sha256": "7c04d5f8b2a02ba44012e9d6c0f632a72a4cab59d5a2c52114962e5ec154dd94",
+    "template": "{%- for message in messages %}{{- '<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n' }}{%- endfor %}{%- if add_generation_prompt %}{{- '<|im_start|>assistant\\n' }}{%- endif %}"
+  },
+  "library_versions": {
+    "accelerate": "not-installed",
+    "datasets": "5.2.0",
+    "lm-eval": "not-installed",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "peft": "not-installed",
+    "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+    "pyarrow": "26.0.1",
+    "python": "3.12.10",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0",
+    "torch": "not-installed",
+    "transformers": "5.26.0",
+    "verl": "not-installed",
+    "vllm": "not-installed",
+    "wandb": "not-installed"
+  },
+  "manifest_sha256": "8224dfe4a3d25c39223ec4b90f0cae402628d859730aee85db732158102df133",
+  "model_revisions": {
+    "S1:Qwen/Qwen3-0.6B": "c1899de289a04d12100db370d81485cdf75e47ca",
+    "S2:Qwen/Qwen3-1.7B": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+    "S3:Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
+    "S4:Qwen/Qwen3-8B": "b968826d9c46dd6066d109eabc6255188de91218",
+    "S5:Qwen/Qwen3-14B": "40c069824f4251a91eefaf281ebe4c544efd3e18"
+  }
+}
