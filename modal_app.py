@@ -622,6 +622,9 @@ def merge_and_analyze(
         return {"status": "no_shards_found", "metrics_path": None}
 
     # Record resolved budget estimate for automatic REPORT.md deviation tracking
+    import os
+
+    os.chdir("/app")
     generate_run_artifacts(
         out_dir=paths["runs_generated"],
         budget_cut_level=budget_cut_level,

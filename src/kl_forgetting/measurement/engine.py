@@ -62,6 +62,17 @@ def _load_json(path: Path) -> Any:
 
 def _free_gpu(*objs: Any) -> None:
     """Release PyTorch/vLLM objects and reclaim CUDA VRAM cleanly between phases."""
+    try:
+        import torch
+
+        for obj in objs:
+            if isinstance(obj, torch.nn.Module):
+                try:
+                    obj.to("cpu")
+                except RuntimeError:
+                    pass
+    except ImportError:
+        pass
     for obj in objs:
         del obj
     gc.collect()
@@ -71,6 +82,7 @@ def _free_gpu(*objs: Any) -> None:
         if torch.cuda.is_available():
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
     except ImportError:
         pass
 

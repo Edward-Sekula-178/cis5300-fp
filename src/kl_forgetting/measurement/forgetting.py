@@ -153,7 +153,7 @@ def build_lm_eval_commands(
     if model_backend == "vllm":
         model_args = (
             f"pretrained={checkpoint_path},dtype=bfloat16,"
-            f"tensor_parallel_size={tensor_parallel_size},gpu_memory_utilization=0.80,"
+            f"tensor_parallel_size={tensor_parallel_size},gpu_memory_utilization=0.55,"
             "enforce_eager=True,max_model_len=8192"
         )
     else:
@@ -218,7 +218,7 @@ def run_lm_eval_suite(
     )
     hf_cmds = build_lm_eval_commands(
         checkpoint_path, out, tier=tier, model_backend="hf",
-        tensor_parallel_size=1, batch_size="auto", seed=seed, python_exe=sys.executable,
+        tensor_parallel_size=1, batch_size="8", seed=seed, python_exe=sys.executable,
         lean_mode=lean_mode,
     )
 
